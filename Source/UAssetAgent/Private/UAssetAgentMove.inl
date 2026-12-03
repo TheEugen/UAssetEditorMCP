@@ -47,7 +47,7 @@ static void MoveAssetAction(const FJson& Request, const FJson& Response)
     {
         try
         {
-            Require(Name.StartsWith(TEXT("/Game/")), TEXT("Referencer is outside writable project content"));
+            Require(IsProjectContentPath(Name), TEXT("Referencer is outside writable project content"));
             FString File;
             Require(FPackageName::DoesPackageExist(Name, &File), TEXT("Missing package"));
             File = FPaths::ConvertRelativePathToFull(File);

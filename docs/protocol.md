@@ -1,8 +1,42 @@
-# UAsset Agent JSON protocol, version 20
+# UAsset Agent JSON protocol, version 29
+
+### Lyra inventory item definitions
+
+Inspect a Blueprint derived from `/Script/LyraGame.LyraInventoryItemDefinition` such as `/ShooterCore/Weapons/Rifle/ID_Rifle`. Full inspection returns `kind: "item_definition"`, defaults and the ordered `default_subobjects.Fragments` slot. Use `blueprint_apply` with its revision and `set_default` for item fields, or create, clone, move, remove and edit owned fragments with the subobject operations. To select a unique fragment by class, use `{"op":"set_fragment_property","class":"/Script/LyraGame.InventoryFragment_QuickBarIcon","property":"DisplayNameWhenEquipped","value":"Rifle"}`. When several fragments match, use their indexed paths. Edits preview by default; save with `dry_run:false`.
+
+### DataTable rows
+
+Call `blueprint_table_inspect` with `asset` for the row struct, column types, total and sorted row names. Page names with `offset` and `limit`, or specify `row` to read its fields. In `blueprint_asset_apply`, `add_table_row` creates a named row from struct defaults and optional `fields`; `patch_table_row` changes the supplied fields of an existing row. Values use Unreal text. Preview responses include `changed_rows`. Example: `{"op":"patch_table_row","row":"DoubleElim","fields":{"DisplayDuration":"2.5"}}`. Row writes target ordinary DataTable assets.
+
+### Enhanced Input context bindings
+
+Inspect a mapping context with `blueprint_asset_inspect` to see ordered `bindings` with action package, key, triggers and modifiers. In `blueprint_asset_apply`, select one binding by `action` and Unreal `key`. Use `edit_input_binding` with `new_key` and/or `new_action`; the other mapping settings are retained. `add_input_binding` and `remove_input_binding` take the same action and key pair. Ambiguous selections and duplicate target pairs fail.
+
+### Duplicate project assets
+
+Use `blueprint_duplicate_asset` with `from` and `to` package paths. The default preview duplicates in memory, compiles Blueprint copies and examines a scratch serialization for shared dependencies. Save with `dry_run:false` and `source_revision` from the preview as `expected_revision`. The destination must be new. Supports standalone single-file assets across project mounts, including Lyra experiences with owned actions.
+
+### Structured array entries
+
+Use `patch_array_entry` with `asset_apply` or Blueprint `apply`. Select one struct array element by zero-based `index` or unique `match` of exported field values. Object and class matches also accept the object path. Optional `owner` selects an owned subobject. Supply only the members to change in `fields`; dotted struct paths are supported. Example: `{"op":"patch_array_entry","property":"GrantedGameplayAbilities","match":{"InputTag":"(TagName=\"InputTag.Weapon.Fire\")"},"fields":{"AbilityLevel":"2"}}`.
+
+### Experience setting sources
+
+Call `blueprint_trace_experience` with an experience `asset`, or supply a folder `path` to trace all discovered experiences there. Optional `search` matches a property, value, source asset or owner class. Each setting includes the source package and revision, its property path and the route through action sets or pawn data. Example: `{"action":"trace_experience","path":"/ShooterCore/Experiences","search":"W_ScoreWidget_Elimination"}`.
+
+### Asset search
+
+Call `blueprint_search_assets` across all project mounts or restrict `path` to a folder such as `/ShooterCore`. Use a case-insensitive `name` substring, exact registry `class`, or `native_parent` such as `/Script/LyraGame.LyraExperienceDefinition`. Results include package, name, class, mount and total match count. Page with `offset` and `limit` (default 100, maximum 1000).
+
+### Project plugin content
+
+Use Unreal package paths for assets in a project's main Content folder (`/Game`) and in enabled project content plugins (`/PluginName`). For example, `Plugins/GameFeatures/ShooterCore/Content/Experiences/B_ShooterGame_Elimination.uasset` has the package path `/ShooterCore/Experiences/B_ShooterGame_Elimination`. The commandlet mounts enabled, explicitly loaded project plugins for the request so their assets and referencers are visible. Engine content, engine plugins and unknown mounts are outside the edit scope.
+
+List a plugin with `{"action":"list","path":"/ShooterCore"}`. Inspect the returned package, then pass the same package and its revision to the appropriate edit tool. Blueprint, reflected asset, material, level and maintenance commands use the same mount names. List and compile still default to `/Game`.
 
 ### Move or rename a project asset
 
-`blueprint_move_asset` moves a single standalone asset between two distinct packages under `/Game`. Preview lists the source's registry referencers, revisions, scan failures and affected Blueprint compile results. It serializes the proposed packages to scratch space and checks their hard and soft package dependencies for the old path. Review the preview, then repeat the request with `dry_run: false` and the returned `revisions` as `expected_revisions`. Saves back up every modified source file and attempt rollback on a publication failure. Set `leave_redirector: true` to retain a redirector for callers outside the registry. Split packages, occupied destinations and referencers outside writable project content block the move.
+`blueprint_move_asset` moves a single standalone asset between two distinct project content packages. Preview lists the source's registry referencers, revisions, scan failures and affected Blueprint compile results. It serializes the proposed packages to scratch space and checks their hard and soft package dependencies for the old path. Review the preview, then repeat the request with `dry_run: false` and the returned `revisions` as `expected_revisions`. Saves back up every modified source file and attempt rollback on a publication failure. Set `leave_redirector: true` to retain a redirector for callers outside the registry. Split packages, occupied destinations and referencers outside writable project content block the move.
 
 ```json
 {"action":"move_asset","from":"/Game/Waterline/BP_Def_Hole","to":"/Game/Polynesien/BP_Def_Hole","leave_redirector":false}
@@ -43,7 +77,7 @@ In an animation pose graph, add the node with one or more branch-filter layers. 
 {"op":"set_curve_compression","settings":"/Game/Characters/Heroes/Mannequin/Animations/UniformIndexableCurveCompressionSettings","verify_indexed_curve":"Distance"}
 ```
 
-Targets Unreal Engine 5.4.4 normal class, Animation, Widget and Function Library Blueprints. The plugin loads the actual
+Targets Unreal Engine 5.4.4 normal class, Animation, Widget, Interface, Macro Library, Function Library and Lyra experience Blueprints. The plugin loads the actual
 asset, edits Unreal's graph objects, compiles, and saves through `SavePackage`.
 Use package paths such as `/Game/Characters/BP_Player`, never filesystem paths
 or `.uasset` extensions. Close this project's editor for mutations, including dry runs. Read-only queries work with it open and report `may_not_see_unsaved_editor_changes: true` because the commandlet reads the saved packages.
@@ -148,7 +182,7 @@ Use `full` to read class defaults before changing them.
 the path selects a folder recursively. One commandlet process discovers and
 compiles all matching Blueprint assets, including Blueprint subclasses such as
 animation and widget Blueprints, which also support the edits described below.
-Level Blueprints embedded in maps and content outside `/Game` are not scanned.
+Use a plugin root such as `/ShooterCore` to compile that plugin. Level Blueprints embedded in maps are excluded.
 
 The command never saves assets or creates asset backups. Logs and derived data
 can still be written. It continues after ordinary load/compile failures and
@@ -717,7 +751,7 @@ and repeat the same batch to save.
 ## Material instances (protocol 3)
 
 `blueprint_material_inspect` takes a saved Material Instance Constant package
-under `/Game`. It returns the parent object path, revision and effective scalar,
+under `/Game` or an enabled project plugin. It returns the parent object path, revision and effective scalar,
 vector, texture and static-switch values, each marked if overridden locally.
 Use `blueprint_material_apply` with that revision. The default is a dry run.
 
@@ -825,7 +859,7 @@ only in arbitrary text are outside package metadata.
 ## Scoped reference replacement (protocol 6)
 
 `blueprint_replace_references` rewrites hard and soft references to one
-`/Game` asset in the referring packages selected by `scope`. Each entry
+project content asset in the referring packages selected by `scope`. Each entry
 selects a package or folder subtree. The source and destination assets are
 retained. The operation also maps generated Blueprint classes and class
 defaults, retargets same-name external members and call nodes, and refreshes
@@ -886,8 +920,8 @@ saves referencers, rescans dependencies and deletes redirectors only when no
 external referencers remain. Returns `saved_assets`, `deleted_redirectors`,
 `backups`, `saved` and `save_attempted` as work proceeds.
 
-Both actions require writable, single-asset `.uasset` packages under `/Game`;
-maps, split packages and referencers outside `/Game` are rejected. Fixup fails
+Both actions require writable, single-asset `.uasset` packages under `/Game` or enabled project plugins.
+Maps, split packages and referencers outside project content are rejected. Fixup fails
 before saving for missing/cyclic/unknown targets or referencer compile errors.
 If an outside-folder redirector refers to a selected redirector, select a common
 ancestor folder. Fixup does not rewrite source code/configuration, collection
@@ -916,14 +950,33 @@ Use `blueprint_asset_inspect`, `blueprint_asset_apply` and `blueprint_asset_crea
 
 Both write actions preview by default. Repeat with `dry_run:false` to persist. Updates require a single writable package and return a backup under `backups`. Creation requires a new package path and a concrete data asset class (including a generated data asset class) or a matching editor factory that can create its asset unattended. Creation accepts an optional array of operations following the initial properties. Supply values as Unreal text strings. Use the Blueprint and level tools for graph and map edits.
 
+### Lyra experience Blueprints
+
+Use `blueprint_inspect` on a Blueprint derived from `/Script/LyraGame.LyraExperienceDefinition`. The const Blueprint reports `kind: "experience"`. Full inspection returns `defaults` for `DefaultPawnData`, `GameFeaturesToEnable` and `ActionSets`. The ordered `default_subobjects.Actions` slot shows the array length, indexed paths, concrete classes and editable properties of locally owned Game Feature Actions.
+
+Use `blueprint_apply` with the inspected revision. Use `set_default` for ordinary class defaults and the subobject operations below for `Actions`. Operations run in request order. For example, on an experience with one existing action, this batch appends a second action, configures it and moves it to the front.
+
+```json
+{"action":"apply","asset":"/Game/System/Experiences/B_LyraDefaultExperience","expected_revision":"<SHA-1 from inspect>","dry_run":true,"operations":[
+  {"op":"set_default","property":"GameFeaturesToEnable","value":"(\"ShooterCore\")"},
+  {"op":"create_subobject","property":"Actions","class":"/Script/LyraGame.GameFeatureAction_SplitscreenConfig"},
+  {"op":"set_subobject_property","target":"Actions[1]","property":"bDisableSplitscreen","value":"False"},
+  {"op":"move_subobject","property":"Actions","index":1,"to_index":0}
+]}
+```
+
+Experience edits preview by default. Repeat a successful preview with `dry_run: false` to validate, back up and save the package.
+
 ### Owned instanced subobjects
 
-Use these operations with `asset_create`, `asset_apply`, or normal Blueprint `create` and `apply`. `asset_inspect` returns `subobjects`, and full Blueprint inspection returns `blueprint.default_subobjects`. Each slot reports the accepted class, whether it is an array, and its populated items. Each item reports its reflected path, class, object path, and owner. `owned: true` means the object has the slot's containing object as its Unreal outer. Owned items also expose their editable properties. Use paths such as `GEComponents[0]` or `Fragments[1].Child` as selectors. Array indices are zero-based.
+Use these operations with `asset_create`, `asset_apply`, or normal and Lyra experience Blueprint `create` and `apply`. `asset_inspect` returns `subobjects`, and full Blueprint inspection returns `blueprint.default_subobjects`. Each slot reports the accepted class, whether it is an array, and its populated items. Each item reports its reflected path, class, object path, and owner. `owned: true` means the object has the slot's containing object as its Unreal outer. Owned items also expose their editable properties. Use paths such as `GEComponents[0]` or `Fragments[1].Child` as selectors. Array indices are zero-based.
 
 | Operation | Fields and behavior |
 |---|---|
 | `create_subobject` | `property`, `class`, optional `owner`. Creates a concrete inline class under the selected owner. Fills an empty instanced object property or appends to an instanced object array. |
-| `clone_subobject` | `property`, `source: {path, asset?}`, optional `owner`. Duplicates an owned object from the current target or from a saved `/Game` asset. A Blueprint source resolves to its class defaults. The duplicate belongs to the destination owner and includes the source object's owned children. |
+| `clone_subobject` | `property`, `source: {path, asset?}`, optional `owner`. Duplicates an owned object from the current target or from a saved project content asset. A Blueprint source resolves to its class defaults. The duplicate belongs to the destination owner and includes the source object's owned children. |
+| `move_subobject` | `property`, `index`, `to_index`, optional `owner`. Moves an instanced array entry to its final index, preserving the relative order of other entries. |
+| `remove_subobject` | `property`, `index`, optional `owner`. Removes the array entry and shifts subsequent indices down by one. |
 | `set_subobject_property` | `target`, `property`, `value`. Updates an editable property on an owned object. `property` may traverse structs, and `value` uses Unreal text format. |
 
 `owner` defaults to the asset or Blueprint class default object. Slots must be editable reflected instanced object fields. Blueprint batches apply these operations in order after graph changes and ordinary class defaults, then compile again. Batches with these operations preview by default. Existing packages require `expected_revision` and receive the usual backup on save. The edited asset or Blueprint defaults must pass native data validation. Its messages appear in `validation_diagnostics`.
@@ -943,7 +996,7 @@ To reuse a Lyra fragment in another item-definition Blueprint, add an operation 
 
 ### Blueprint diff
 
-Call `blueprint_diff` with `a` and `b`. Either may be a /Game package or an absolute .uasset file under this project's Saved/UAssetAgent/Backups directory. Optional `normalize_paths` maps folder prefixes such as `{"/Game/Older/":"/Game/Newer/"}`. The response contains `identical` and ordered changes with a path, change kind, and before/after values. Node paths contain their GUID.
+Call `blueprint_diff` with `a` and `b`. Either may be a project content package or an absolute .uasset file under this project's Saved/UAssetAgent/Backups directory. Optional `normalize_paths` maps folder prefixes such as `{"/Game/Older/":"/Game/Newer/"}`. The response contains `identical` and ordered changes with a path, change kind, and before/after values. Node paths contain their GUID.
 
 ### Typed async nodes and multicast delegates
 

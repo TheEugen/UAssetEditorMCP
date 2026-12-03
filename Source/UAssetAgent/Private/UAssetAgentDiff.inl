@@ -1,7 +1,7 @@
 static FJson DiffSnapshot(const FString& Source, FString& Package)
 {
     UBlueprint* BP = nullptr;
-    if (Source.StartsWith(TEXT("/Game/")))
+    if (!Source.EndsWith(TEXT(".uasset"), ESearchCase::IgnoreCase))
     {
         FJson Path = MakeShared<FJsonObject>();
         Path->SetStringField(TEXT("asset"), Source);
@@ -15,7 +15,7 @@ static FJson DiffSnapshot(const FString& Source, FString& Package)
         FPaths::CollapseRelativeDirectories(Filename);
         const FString Backups = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("UAssetAgent/Backups"));
         Require(FPaths::IsUnderDirectory(Filename, Backups) && FPaths::GetExtension(Filename) == TEXT("uasset"),
-            TEXT("Expected a /Game package or a .uasset in this project's MCP backup directory"));
+            TEXT("Expected a project content package or a .uasset in this project's MCP backup directory"));
         TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Filename));
         Require(Reader.IsValid(), TEXT("Cannot read backup"));
         FPackageFileSummary Summary;

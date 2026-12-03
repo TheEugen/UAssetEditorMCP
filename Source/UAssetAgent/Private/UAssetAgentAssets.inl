@@ -91,6 +91,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             Description->SetArrayField(TEXT("tracks"), Tracks);
             Response->SetObjectField(TEXT("montage"), Description);
         }
+        if (IsInputMappingContext(Asset)) { FContextBindings(Asset).Describe(Response); }
         Response->SetObjectField(TEXT("properties"), DescribeEditableProperties(Asset));
         FJson Slots = DescribeOwnedSlots(Asset);
         if (!Slots->Values.IsEmpty()) { Response->SetObjectField(TEXT("subobjects"), Slots); }
@@ -143,6 +144,10 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             }
             CompileNiagara = true;
         }
+        else if (Kind == TEXT("add_input_binding") || Kind == TEXT("edit_input_binding") || Kind == TEXT("remove_input_binding"))
+        { FContextBindings(Asset).Edit(Op); }
+        else if (Kind == TEXT("add_table_row") || Kind == TEXT("patch_table_row"))
+        { EditTableRow(Asset, Op, Response); }
         else if (IsOwnedObjectOperation(Kind))
         {
             EditOwnedObject(Asset, Op);

@@ -1,8 +1,7 @@
 static FString ScopedReferencePath(const FJson& Request, const TCHAR* Field, bool Folder)
 {
     const FString Path = ReferencePath(Request, Field, Folder);
-    Require((Folder && Path == TEXT("/Game")) || Path.StartsWith(TEXT("/Game/")),
-        FString(Field) + TEXT(" must be under /Game"));
+    Require(IsProjectContentPath(Path, Folder), FString(Field) + TEXT(" must be under /Game or an enabled project content plugin: ") + Path);
     return Path;
 }
 
@@ -309,7 +308,7 @@ static void ReplaceReferencesAction(const FJson& Request, const FJson& Response)
     for (FName Name : Referrers)
     {
         const FString Package = Name.ToString();
-        if (!Package.StartsWith(TEXT("/Game/")) || Package.Equals(From, ESearchCase::IgnoreCase) ||
+        if (!IsProjectContentPath(Package) || Package.Equals(From, ESearchCase::IgnoreCase) ||
             Package.Equals(To, ESearchCase::IgnoreCase)) { continue; }
         const bool External = Package.Contains(TEXT("/__ExternalActors__/")) || Package.Contains(TEXT("/__ExternalObjects__/"));
         const FString Owner = External ? ReferrerOwner(Registry, Name) : Package;

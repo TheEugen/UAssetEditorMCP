@@ -11,7 +11,7 @@ static FJson DescribeEditableProperties(UObject* Asset)
     {
         if (!EditableAssetField(*It)) { continue; }
         FString Text;
-        It->ExportText_InContainer(0, Text, Asset, nullptr, Asset, PPF_None);
+        It->ExportTextItem_InContainer(Text, Asset, nullptr, Asset, PPF_None);
         FJson Entry = MakeShared<FJsonObject>();
         Entry->SetStringField(TEXT("type"), It->GetCPPType());
         Entry->SetStringField(TEXT("value"), Text);
@@ -19,6 +19,8 @@ static FJson DescribeEditableProperties(UObject* Asset)
     }
     return Properties;
 }
+
+#include "UAssetAgentStructFields.inl"
 
 static void EditAssetProperty(UObject* Asset, const FJson& Op, bool AllowInstancedAssignment = true)
 {
@@ -185,7 +187,8 @@ static UObject* LoadExactAsset(const FString& Package);
 
 static bool IsOwnedObjectOperation(const FString& Kind)
 {
-    return Kind == TEXT("create_subobject") || Kind == TEXT("clone_subobject") || Kind == TEXT("set_subobject_property");
+    return Kind == TEXT("patch_array_entry") || Kind == TEXT("create_subobject") || Kind == TEXT("clone_subobject") || Kind == TEXT("set_subobject_property") ||
+        Kind == TEXT("move_subobject") || Kind == TEXT("remove_subobject");
 }
 
 static void EditOwnedObject(UObject* Root, const FJson& Op)
@@ -205,6 +208,7 @@ static void EditOwnedObject(UObject* Root, const FJson& Op)
 
     const FString OwnerPath = String(Op, TEXT("owner"), FString(), false);
     UObject* Owner = OwnerPath.IsEmpty() ? Root : ResolveOwnedObject(Root, OwnerPath);
+    if (Kind == TEXT("patch_array_entry")) { PatchArrayEntry(Owner, Op); return; }
     const FString Slot = String(Op, TEXT("property"));
     FProperty* Field = FindFProperty<FProperty>(Owner->GetClass(), FName(*Slot));
     Require(EditableAssetField(Field), TEXT("Editable subobject slot not found: ") + Slot);
@@ -212,6 +216,27 @@ static void EditOwnedObject(UObject* Root, const FJson& Op)
     FObjectProperty* ObjectField = InstancedObjectProperty(ArrayField ? ArrayField->Inner : Field);
     Require(ObjectField != nullptr, TEXT("Expected an instanced object property or array: ") + Slot);
     void* Address = Field->ContainerPtrToValuePtr<void>(Owner);
+    if (Kind == TEXT("move_subobject") || Kind == TEXT("remove_subobject"))
+    {
+        Require(ArrayField != nullptr, TEXT("Expected an instanced object array: ") + Slot);
+        FScriptArrayHelper Elements(ArrayField, Address);
+        const int32 Index = Integer(Op, TEXT("index"), INDEX_NONE);
+        Require(Elements.IsValidIndex(Index), TEXT("Subobject index out of bounds: ") + Slot);
+        const bool Move = Kind == TEXT("move_subobject");
+        const int32 To = Move ? Integer(Op, TEXT("to_index"), INDEX_NONE) : Index;
+        Require(Elements.IsValidIndex(To), TEXT("Destination index out of bounds: ") + Slot);
+        Owner->Modify();
+        Owner->PreEditChange(Field);
+        if (Move)
+        {
+            const int32 Step = To > Index ? 1 : -1;
+            for (int32 I = Index; I != To; I += Step) { Elements.SwapValues(I, I + Step); }
+        }
+        else { Elements.RemoveValues(Index); }
+        FPropertyChangedEvent Changed(Field, Move ? EPropertyChangeType::ArrayMove : EPropertyChangeType::ArrayRemove);
+        Owner->PostEditChangeProperty(Changed);
+        return;
+    }
     Require(ArrayField || !ObjectField->GetObjectPropertyValue(Address), TEXT("Subobject slot is already occupied: ") + Slot);
 
     UObject* Source = nullptr;
@@ -272,5 +297,5 @@ static void ValidateOwnedObjectEdits(const UObject* Root, const FJson& Response)
     }
     Response->SetArrayField(TEXT("validation_diagnostics"), Issues);
     Require(Validity != EDataValidationResult::Invalid && Context.GetNumErrors() == 0,
-        TEXT("Asset validation failed after editing owned subobjects"));
+        TEXT("Asset data validation failed after editing defaults or subobjects"));
 }

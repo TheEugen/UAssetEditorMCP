@@ -16,6 +16,8 @@
 #include "EditorWorldUtils.h"
 #include "Engine/Blueprint.h"
 #include "Engine/DataAsset.h"
+#include "Engine/DataTable.h"
+#include "DataTableUtils.h"
 #include "Factories/Factory.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/Engine.h"
@@ -34,6 +36,10 @@
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
 #include "HAL/FileManager.h"
+#include "InputCoreTypes.h"
+#include "UObject/StructOnScope.h"
+#include "Blueprint/BlueprintSupport.h"
+#include "Interfaces/IPluginManager.h"
 #include "K2Node_Timeline.h"
 #include "Engine/TimelineTemplate.h"
 #include "Curves/CurveFloat.h"
@@ -311,12 +317,43 @@ static FString Revision(const FString& Filename)
     return BytesToHex(Hash, 20).ToLower();
 }
 
+// Game Feature content can still be unmounted when a commandlet starts.
+// Mount before loading assets or scanning referencers, including across plugin boundaries.
+static void MountProjectContentPlugins()
+{
+    IPluginManager& Manager = IPluginManager::Get();
+    for (const TSharedRef<IPlugin>& Plugin : Manager.GetEnabledPluginsWithContent())
+    {
+        if (Plugin->GetLoadedFrom() == EPluginLoadedFrom::Project && Plugin->GetDescriptor().bExplicitlyLoaded &&
+            !FPackageName::MountPointExists(Plugin->GetMountedAssetPath()))
+        {
+            Require(Manager.MountExplicitlyLoadedPlugin(Plugin->GetName()), TEXT("Could not mount project plugin: ") + Plugin->GetName());
+        }
+    }
+}
+
+static bool IsProjectContentPath(const FString& Path, bool AllowRoot = false)
+{
+    if (!Path.StartsWith(TEXT("/")) || Path.EndsWith(TEXT("/")) || Path.Contains(TEXT("//")) ||
+        Path.Contains(TEXT(".")) || Path.Contains(TEXT("\\")) || Path.Contains(TEXT(":"))) { return false; }
+    const bool RootOnly = !Path.Mid(1).Contains(TEXT("/"));
+    if (RootOnly && !AllowRoot) { return false; }
+    // IsValidLongPackageName expects a package below the mount, even for folder queries.
+    const FString Package = RootOnly ? Path / TEXT("__RootProbe") : Path;
+    if (!FPackageName::IsValidLongPackageName(Package)) { return false; }
+    const FName Mount = FPackageName::GetPackageMountPoint(Package);
+    if (Mount == TEXT("Game")) { return true; }
+    const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindEnabledPlugin(Mount.ToString());
+    if (!Plugin || Plugin->GetLoadedFrom() != EPluginLoadedFrom::Project || !Plugin->CanContainContent()) { return false; }
+    FString Filename;
+    return FPackageName::TryConvertLongPackageNameToFilename(Package, Filename) &&
+        FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(Filename), FPaths::ConvertRelativePathToFull(Plugin->GetContentDir()));
+}
+
 static FString PackagePath(const FJson& Request)
 {
     FString Path = String(Request, TEXT("asset"));
-    Require(Path.StartsWith(TEXT("/Game/")) && !Path.Contains(TEXT(".")) &&
-        FPackageName::IsValidLongPackageName(Path),
-        TEXT("asset must be a package path under /Game, e.g. /Game/Blueprints/BP_Player (no .uasset suffix)"));
+    Require(IsProjectContentPath(Path), TEXT("Expected a package path under /Game or an enabled project content plugin: ") + Path);
     return Path;
 }
 
@@ -600,6 +637,7 @@ struct FNodeFilter
 };
 
 #include "UAssetAgentOwnedObjects.inl"
+#include "UAssetAgentItems.inl"
 
 static FJson DescribeBlueprint(UBlueprint* BP, const FJson& Request)
 {
@@ -1548,12 +1586,17 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentMaintenance.inl"
 #include "UAssetAgentDiff.inl"
 #include "UAssetAgentAnimations.inl"
+#include "UAssetAgentInputBindings.inl"
+#include "UAssetAgentDataTables.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
 #include "UAssetAgentLevels.inl"
 #include "UAssetAgentReferences.inl"
 #include "UAssetAgentReplaceReferences.inl"
 #include "UAssetAgentMove.inl"
+#include "UAssetAgentDuplicate.inl"
+#include "UAssetAgentSearch.inl"
+#include "UAssetAgentTrace.inl"
 #include "UAssetAgentFunctionLibrary.inl"
 
 static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
@@ -1600,8 +1643,13 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 20);
+    Response->SetNumberField(TEXT("protocol_version"), 29);
     Response->SetBoolField(TEXT("saved"), false);
+    MountProjectContentPlugins();
+    if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
+    if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
+    if (Action == TEXT("search_assets")) { SearchAssets(Request, Response); return; }
+    if (Action == TEXT("duplicate_asset")) { DuplicateAssetAction(Request, Response); return; }
     if (Action == TEXT("move_asset")) { MoveAssetAction(Request, Response); return; }
     if (Action == TEXT("asset_inspect") || Action == TEXT("asset_apply") || Action == TEXT("asset_create"))
     { ReflectedAssetAction(Action, Request, Response); return; }
@@ -1636,8 +1684,7 @@ static void Execute(const FJson& Request, const FJson& Response)
     if (Action == TEXT("compile"))
     {
         const FString Root = String(Request, TEXT("path"), TEXT("/Game"), false);
-        Require(Root == TEXT("/Game") || (Root.StartsWith(TEXT("/Game/")) && !Root.Contains(TEXT(".")) &&
-            FPackageName::IsValidLongPackageName(Root)), TEXT("Compile path must be a package or folder under /Game"));
+        Require(IsProjectContentPath(Root, true), TEXT("Expected a project content package or folder: ") + Root);
         const bool SingleAsset = FPackageName::DoesPackageExist(Root);
         FAssetRegistryModule& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
         Registry.Get().ScanPathsSynchronous({SingleAsset ? FPackageName::GetLongPackagePath(Root) : Root}, true);
@@ -1683,7 +1730,7 @@ static void Execute(const FJson& Request, const FJson& Response)
     if (Action == TEXT("list") || Action == TEXT("redirectors"))
     {
         FString Root = String(Request, TEXT("path"), TEXT("/Game"), false);
-        Require(Root == TEXT("/Game") || (Root.StartsWith(TEXT("/Game/")) && FPackageName::IsValidLongPackageName(Root)), TEXT("List path must be under /Game"));
+        Require(IsProjectContentPath(Root, true), TEXT("Expected a project content folder: ") + Root);
         FAssetRegistryModule& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
         Registry.Get().ScanPathsSynchronous({Root}, true);
         FARFilter Filter;
@@ -1786,7 +1833,10 @@ static void Execute(const FJson& Request, const FJson& Response)
     Require(BP->GetOutermost()->GetName() == Package,
         TEXT("Asset path resolves to another package through a redirector; use the destination Blueprint package path"));
     const bool Library = BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GetClass() == UBlueprint::StaticClass();
-    Require(Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((BP->GetClass() == UBlueprint::StaticClass() || BP->GetClass() == UAnimBlueprint::StaticClass() ||
+    const FString KindOfBlueprint = BlueprintKind(BP);
+    const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");
+    const bool DefaultsOnly = ItemDefinition || KindOfBlueprint == TEXT("experience");
+    Require(DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((BP->GetClass() == UBlueprint::StaticClass() || BP->GetClass() == UAnimBlueprint::StaticClass() ||
         BP->GetClass() == UWidgetBlueprint::StaticClass()) && BP->BlueprintType == BPTYPE_Normal),
         TEXT("Unsupported Blueprint subclass or type"));
     if (Action == TEXT("components"))
@@ -1857,12 +1907,16 @@ static void Execute(const FJson& Request, const FJson& Response)
             if (!LibrarySignatures.IsEmpty()) { LibraryCallers = FindLibraryCallers(BP, LibrarySignatures, Response); }
         }
     }
-    TArray<int32> OwnedObjectOperations;
+    TArray<int32> DefaultObjectOperations;
     for (int32 I = 0; I < Operations.Num(); ++I)
     {
         Response->SetNumberField(TEXT("operation_index"), I);
         FJson Op = AsObject(Operations[I]);
-        if (IsOwnedObjectOperation(String(Op, TEXT("op")))) { OwnedObjectOperations.Add(I); }
+        const FString Kind = String(Op, TEXT("op"));
+        const bool Owned = IsOwnedObjectOperation(Kind);
+        const bool FragmentEdit = ItemDefinition && Kind == TEXT("set_fragment_property");
+        Require(!DefaultsOnly || Owned || FragmentEdit || Kind == TEXT("set_default"), TEXT("This Blueprint supports class defaults and owned subobjects"));
+        if (Owned || DefaultsOnly) { DefaultObjectOperations.Add(I); }
         else { Editor.Apply(Op); }
     }
     Response->RemoveField(TEXT("operation_index"));
@@ -1873,20 +1927,30 @@ static void Execute(const FJson& Request, const FJson& Response)
     { Editor.SetDefault(String(Op, TEXT("property")), ValueString(Op, TEXT("value"))); }
     if (!Editor.DeferredDefaults.IsEmpty())
     { Require(Editor.CompileCurrent(), TEXT("Blueprint compilation failed after setting defaults; no asset was saved")); }
-    if (!OwnedObjectOperations.IsEmpty())
+    if (!DefaultObjectOperations.IsEmpty())
     {
-        Require(BlueprintKind(BP) == TEXT("normal"), TEXT("Owned subobject editing requires a normal Blueprint"));
+        Require(DefaultsOnly || KindOfBlueprint == TEXT("normal"), TEXT("Owned subobject editing requires a normal, experience or item-definition Blueprint"));
         Require(Action == TEXT("create") || Request->HasField(TEXT("expected_revision")),
-            TEXT("Owned subobject editing requires expected_revision from inspection"));
+            TEXT("Class default object edits require expected_revision from inspection"));
         Require(BP->GeneratedClass != nullptr, TEXT("Blueprint has no generated class"));
         UObject* CDO = BP->GeneratedClass->GetDefaultObject();
-        for (int32 Index : OwnedObjectOperations)
+        for (int32 Index : DefaultObjectOperations)
         {
             Response->SetNumberField(TEXT("operation_index"), Index);
-            EditOwnedObject(CDO, AsObject(Operations[Index]));
+            FJson Op = AsObject(Operations[Index]);
+            if (String(Op, TEXT("op")) == TEXT("set_default"))
+            {
+                const FString Property = String(Op, TEXT("property"));
+                const FProperty* Field = FindFProperty<FProperty>(CDO->GetClass(), FName(*Property));
+                Require(!Field || !Field->HasAnyPropertyFlags(CPF_InstancedReference | CPF_ContainsInstancedReference),
+                    TEXT("Use subobject operations to edit an instanced default: ") + Property);
+                Editor.SetDefault(Property, ValueString(Op, TEXT("value")));
+            }
+            else if (ItemDefinition && String(Op, TEXT("op")) == TEXT("set_fragment_property")) { SetItemFragmentProperty(CDO, Op); }
+            else { EditOwnedObject(CDO, Op); }
         }
         Response->RemoveField(TEXT("operation_index"));
-        Require(Editor.CompileCurrent(), TEXT("Blueprint compilation failed after editing owned subobjects"));
+        Require(Editor.CompileCurrent(), TEXT("Blueprint compilation failed after editing class defaults"));
         ValidateOwnedObjectEdits(BP->GeneratedClass->GetDefaultObject(), Response);
     }
     if (Action == TEXT("apply") && (Editor.bChangedVariableType || !Editor.ChangedComponentClasses.IsEmpty()))
@@ -1903,7 +1967,7 @@ static void Execute(const FJson& Request, const FJson& Response)
         Response->SetObjectField(TEXT("blueprint"), DescribeBlueprint(BP, Request));
         Response->SetStringField(TEXT("previous_revision"), Before);
     }
-    bool DryRun = Boolean(Request, TEXT("dry_run"), !OwnedObjectOperations.IsEmpty());
+    bool DryRun = Boolean(Request, TEXT("dry_run"), DefaultsOnly || !DefaultObjectOperations.IsEmpty());
     Response->SetBoolField(TEXT("dry_run"), DryRun);
     if (DryRun) { return; }
     // Detect a file changed by another process while this commandlet was compiling.
