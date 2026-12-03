@@ -16,6 +16,8 @@
 #include "EditorWorldUtils.h"
 #include "Engine/Blueprint.h"
 #include "Engine/DataAsset.h"
+#include "Engine/DataTable.h"
+#include "DataTableUtils.h"
 #include "Factories/Factory.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/Engine.h"
@@ -1584,6 +1586,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentDiff.inl"
 #include "UAssetAgentAnimations.inl"
 #include "UAssetAgentInputBindings.inl"
+#include "UAssetAgentDataTables.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
 #include "UAssetAgentLevels.inl"
@@ -1639,9 +1642,10 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 27);
+    Response->SetNumberField(TEXT("protocol_version"), 28);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
+    if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
     if (Action == TEXT("search_assets")) { SearchAssets(Request, Response); return; }
     if (Action == TEXT("duplicate_asset")) { DuplicateAssetAction(Request, Response); return; }

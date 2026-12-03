@@ -4,7 +4,7 @@ struct FEditableStructField
     void* Address;
 };
 
-static FEditableStructField FindStructField(UStruct* Type, void* Data, const FString& Path)
+static FEditableStructField FindStructField(const UStruct* Type, void* Data, const FString& Path)
 {
     TArray<FString> Parts;
     Path.ParseIntoArray(Parts, TEXT("."), false);
@@ -30,7 +30,7 @@ static FEditableStructField FindStructField(UStruct* Type, void* Data, const FSt
     return {Field, Data};
 }
 
-static void PatchStructFields(UObject* Owner, UScriptStruct* Type, void* Data, const FJson& Fields)
+static void PatchStructFields(UObject* Owner, const UScriptStruct* Type, void* Data, const FJson& Fields)
 {
     Require(!Fields->Values.IsEmpty(), TEXT("fields must contain at least one member"));
     for (const auto& Pair : Fields->Values)

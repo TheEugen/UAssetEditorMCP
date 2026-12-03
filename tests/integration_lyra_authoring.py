@@ -68,7 +68,25 @@ def input_bindings(req, root):
     assert after == [dict(b, key="F12") if b == entry else b for b in bindings]
 
 
-CASES = [search_assets, trace_experience, patch_array_entry, duplicate_asset, input_bindings]
+def table_rows(req, root):
+    src = "/ShooterCore/Accolades/DT_BasicShooterAccolades"
+    asset = root + "/DT_Accolades"
+    table = req("table_inspect", asset=src)
+    assert table["rows"] and table["schema"]["DisplayDuration"]["editable"]
+    req("duplicate_asset", **{"from": src, "to": asset}, expected_revision=table["revision"], dry_run=False)
+    old = req("table_inspect", asset=asset, row=table["rows"][0])
+    fields = {"DisplayDuration": "7.5", "DisplayName": "Integration Accolade"}
+    ops = [dict(op="add_table_row", row="NewAccolade", fields=fields),
+           dict(op="patch_table_row", row=old["row"], fields={"DisplayDuration": "3.5"})]
+    req("asset_apply", asset=asset, expected_revision=old["revision"], operations=ops, dry_run=False)
+    new = req("table_inspect", asset=asset, row="NewAccolade")
+    assert float(new["fields"]["DisplayDuration"]) == 7.5 and new["total"] == table["total"] + 1
+    patched = req("table_inspect", asset=asset, row=old["row"])["fields"]
+    assert float(patched["DisplayDuration"]) == 3.5
+    assert {**patched, "DisplayDuration": old["fields"]["DisplayDuration"]} == old["fields"]
+
+
+CASES = [search_assets, trace_experience, patch_array_entry, duplicate_asset, input_bindings, table_rows]
 
 
 def main():

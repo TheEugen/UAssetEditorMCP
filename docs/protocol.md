@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 27
+# UAsset Agent JSON protocol, version 28
+
+### DataTable rows
+
+Call `blueprint_table_inspect` with `asset` for the row struct, column types, total and sorted row names. Page names with `offset` and `limit`, or specify `row` to read its fields. In `blueprint_asset_apply`, `add_table_row` creates a named row from struct defaults and optional `fields`; `patch_table_row` changes the supplied fields of an existing row. Values use Unreal text. Preview responses include `changed_rows`. Example: `{"op":"patch_table_row","row":"DoubleElim","fields":{"DisplayDuration":"2.5"}}`. Row writes target ordinary DataTable assets.
 
 ### Enhanced Input context bindings
 

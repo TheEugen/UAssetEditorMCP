@@ -146,6 +146,8 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         }
         else if (Kind == TEXT("add_input_binding") || Kind == TEXT("edit_input_binding") || Kind == TEXT("remove_input_binding"))
         { FContextBindings(Asset).Edit(Op); }
+        else if (Kind == TEXT("add_table_row") || Kind == TEXT("patch_table_row"))
+        { EditTableRow(Asset, Op, Response); }
         else if (IsOwnedObjectOperation(Kind))
         {
             EditOwnedObject(Asset, Op);
