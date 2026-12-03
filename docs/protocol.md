@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 23
+# UAsset Agent JSON protocol, version 24
+
+### Experience setting sources
+
+Call `blueprint_trace_experience` with an experience `asset`, or supply a folder `path` to trace all discovered experiences there. Optional `search` matches a property, value, source asset or owner class. Each setting includes the source package and revision, its property path and the route through action sets or pawn data. Example: `{"action":"trace_experience","path":"/ShooterCore/Experiences","search":"W_ScoreWidget_Elimination"}`.
 
 ### Asset search
 

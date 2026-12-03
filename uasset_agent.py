@@ -19,7 +19,7 @@ import uuid
 VERSION = "2.0.0"
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
-DISK_QUERIES = frozenset({"search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
+DISK_QUERIES = frozenset({"trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
                           "find_path", "diff", "asset_inspect", "material_inspect", "level_inspect", "compile"})
 
 
@@ -49,7 +49,7 @@ def validate_request(request):
     action = request.get("action")
     if "repair" in request and (action != "apply" or not isinstance(request["repair"], bool)):
         raise AgentError("repair must be a boolean on apply")
-    if not isinstance(action, str) or action not in {"search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
+    if not isinstance(action, str) or action not in {"trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
         raise AgentError("Unknown action; read blueprint_protocol for supported actions")
     if action == "diff":
         for key in ("a", "b"):
@@ -376,6 +376,8 @@ def tool_definitions():
         "include_components": {"type": "boolean", "default": True, "description": "Set false to omit components from full or summary."}}
     definitions = []
     specs = [
+        ("blueprint_trace_experience", "Trace a Lyra experience or search experiences in a mount for settings such as a widget class. Returns source package, revision and editable property paths.",
+         {"asset": asset, "path": {"type": "string"}, "search": {"type": "string"}}, []),
         ("blueprint_search_assets", "Search all project assets by folder or mount, name substring, exact asset class or exact native Blueprint parent.",
          {"path": {"type": "string"}, "name": {"type": "string"}, "class": {"type": "string"}, "native_parent": {"type": "string"},
           "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, []),

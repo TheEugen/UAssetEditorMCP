@@ -15,7 +15,15 @@ def search_assets(req, root):
     assert b["total"] >= 2 and len(b["assets"]) == 2 and b["assets"][0]["mount"] == "/ShooterCore"
 
 
-CASES = [search_assets]
+def trace_experience(req, root):
+    asset = "/ShooterCore/Experiences/B_ShooterGame_Elimination"
+    rows = req("trace_experience", asset=asset)["experiences"][0]["settings"]
+    assert any(r["asset"] == asset and r["property"].endswith("WidgetClass") and "W_ScoreWidget_Elimination" in r["value"] for r in rows)
+    assert any("LAS_PP_StandardHUD" in r["asset"] and "ActionSets[" in r["via"] for r in rows)
+    assert any("AbilitySet_" in r["asset"] and "DefaultPawnData" in r["via"] for r in rows)
+
+
+CASES = [search_assets, trace_experience]
 
 
 def main():
