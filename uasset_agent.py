@@ -33,6 +33,16 @@ def read_json(text):
     return json.loads(text, parse_constant=reject)
 
 
+def is_project_package_path(path, *, allow_root=False):
+    """Check syntax here. Unreal resolves enabled project plugin mounts at runtime."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False
+    parts = path[1:].split("/")
+    return (all(parts) and (allow_root or len(parts) > 1)
+            and parts[0].casefold() not in {"engine", "script", "memory", "temp", "config"}
+            and not any(c in "\\:*?\"<>|' ,.&!~@#" or ord(c) < 32 for c in path))
+
+
 def validate_request(request):
     if not isinstance(request, dict):
         raise AgentError("Request must be a JSON object")
@@ -44,17 +54,15 @@ def validate_request(request):
     if action == "diff":
         for key in ("a", "b"):
             source = request.get(key)
-            if not isinstance(source, str) or not (source.startswith("/Game/") or source.lower().endswith(".uasset")):
-                raise AgentError("diff requires a and b as /Game packages or MCP backup files")
+            if not is_project_package_path(source) and not (isinstance(source, str) and source.lower().endswith(".uasset")):
+                raise AgentError("diff requires a and b as project package paths or MCP backup files")
         redirects = request.get("normalize_paths", {})
         if not isinstance(redirects, dict) or any(not isinstance(path, str) or not path.startswith("/") or not path.endswith("/") for pair in redirects.items() for path in pair):
             raise AgentError("normalize_paths maps slash-terminated folder prefixes")
     if action in {"list", "compile", "redirectors", "fixup_redirectors"}:
         path = request.get("path", "/Game")
-        if (not isinstance(path, str) or not (path == "/Game" or path.startswith("/Game/")) or
-                any(c in path for c in (".", "\\", ":")) or
-                any(not part for part in path.split("/")[1:])):
-            raise AgentError("path must be a package or folder path under /Game without an extension")
+        if not is_project_package_path(path, allow_root=True):
+            raise AgentError("path must be a package or folder under /Game or a project plugin mount")
     mode = request.get("response_mode", "full")
     if "response_mode" in request or "graph" in request:
         if action not in {"inspect", "apply", "create"}:
@@ -84,10 +92,8 @@ def validate_request(request):
         raise AgentError("include_components must be a boolean and requires summary or full")
     if action in {"inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
         asset = request.get("asset", "")
-        if (not isinstance(asset, str) or not asset.startswith("/Game/") or
-                any(c in asset for c in (".", "\\", ":")) or
-                any(not part for part in asset.split("/")[1:])):
-            raise AgentError("asset must be a /Game/package/path without a file extension")
+        if not is_project_package_path(asset):
+            raise AgentError("asset must be a package path such as /Game/Folder/Asset or /PluginName/Folder/Asset")
     if action == "functions" and not isinstance(request.get("class"), str):
         raise AgentError("functions requires a class object path")
     if action in {"references", "find_path"}:
@@ -126,7 +132,7 @@ def validate_request(request):
     if action == "replace_references":
         scope = request.get("scope")
         if not isinstance(scope, list) or not 1 <= len(scope) <= 1000:
-            raise AgentError("scope must contain 1 to 1000 /Game package or folder paths")
+            raise AgentError("scope must contain 1 to 1000 project package or folder paths")
         for path in scope:
             validate_request({"action": "list", "path": path.removesuffix("/") if isinstance(path, str) else path})
         if request.get("dry_run") is False and "expected_revisions" not in request:
@@ -362,7 +368,7 @@ def install_plugin(project, source=ROOT, update=False):
 
 
 def tool_definitions():
-    asset = {"type": "string", "description": "Package path such as /Game/Blueprints/BP_Player"}
+    asset = {"type": "string", "description": "Unreal package path under /Game or an enabled project content plugin, e.g. /ShooterCore/Experiences/B_ShooterGame_Elimination"}
     response_options = {
         "response_mode": {"type": "string", "enum": ["full", "summary", "graph"], "default": "full",
                           "description": "summary omits nodes, pins and class defaults; graph returns one graph. full preserves the complete snapshot."},
@@ -370,7 +376,7 @@ def tool_definitions():
         "include_components": {"type": "boolean", "default": True, "description": "Set false to omit components from full or summary."}}
     definitions = []
     specs = [
-        ("blueprint_list", "List Blueprint assets under /Game.", {"path": {"type": "string"}}, []),
+        ("blueprint_list", "List Blueprints under a /Game or project plugin folder, e.g. /ShooterCore. Defaults to /Game.", {"path": {"type": "string"}}, []),
         ("blueprint_diff", "Compare two Blueprint packages or MCP backups, matching nodes by GUID. Includes variables, class defaults, components, pins and links.",
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
         ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset's class, editable properties, owned subobjects and revision.",
@@ -414,20 +420,20 @@ def tool_definitions():
          ["from", "to", "scope"]),
         ("blueprint_redirectors", "List on-disk redirectors recursively, including missing destinations. Reports destination, chain and resolved/missing/cycle/unknown status from asset registry metadata; does not fix or delete assets.",
          {"path": {"type": "string", "default": "/Game"}}, []),
-        ("blueprint_delete_asset", "Delete a single /Game asset with backup and registry referencer check. Defaults to dry run and force:false. force:true can leave broken references; read blueprint_protocol. Use revision from inspection or the deletion dry run.",
+        ("blueprint_delete_asset", "Delete a single project content asset with backup and registry referencer check. Defaults to dry run and force:false. force:true can leave broken references; read blueprint_protocol. Use revision from inspection or the deletion dry run.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
           "dry_run": {"type": "boolean", "default": True}, "force": {"type": "boolean", "default": False}}, ["asset"]),
-        ("blueprint_fixup_redirectors", "Fix redirectors recursively in a /Game folder. Defaults to dry run; returns revisions for expected_revisions on save. Backs up affected packages and compiles referencing Blueprints before saving. Broken destinations abort. Multi-package disk failures can leave partial results; read blueprint_protocol.",
+        ("blueprint_fixup_redirectors", "Fix redirectors recursively in a project content folder. Defaults to dry run; returns revisions for expected_revisions on save. Backs up affected packages and compiles referencing Blueprints before saving. Broken destinations abort. Multi-package disk failures can leave partial results; read blueprint_protocol.",
          {"path": {"type": "string", "default": "/Game"}, "dry_run": {"type": "boolean", "default": True},
           "expected_revisions": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}}}, []),
         ("blueprint_components", "Inspect local, inherited Blueprint and native component template defaults without graph output. Returns component selectors and file revision for set_component_default operations.",
          {"asset": asset}, ["asset"]),
         ("blueprint_compile", "Compile one Blueprint or recursively compile a folder in one Unreal process, without saving. Returns counts and only failures with diagnostics. Includes Blueprint subclasses. Reads the saved packages; allow a long timeout for /Game.",
-         {"path": {"type": "string", "default": "/Game", "description": "Blueprint package or recursive folder path under /Game; defaults to the entire /Game tree."}}, []),
-        ("blueprint_inspect", "Inspect normal, Animation, Widget, Interface, Macro Library or Function Library Blueprints: graphs, pose links, animation bindings, widget trees, class defaults, owned subobjects and revision. summary omits nodes and pins; graph selects one graph.", {"asset": asset}, ["asset"]),
+         {"path": {"type": "string", "default": "/Game", "description": "Blueprint package or recursive folder under /Game or a project plugin mount. Defaults to the /Game tree."}}, []),
+        ("blueprint_inspect", "Inspect normal, Animation, Widget, Interface, Macro Library, Function Library or Lyra experience Blueprints: graphs, pose links, animation bindings, widget trees, class defaults, owned subobjects and revision. summary omits nodes and pins; graph selects one graph.", {"asset": asset}, ["asset"]),
         ("blueprint_functions", "Discover callable functions and parameter types on a class, e.g. /Script/Engine.KismetSystemLibrary.",
          {"class": {"type": "string"}, "search": {"type": "string"}}, ["class"]),
-        ("blueprint_apply", "Edit and compile a Blueprint. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Editor must be closed.",
+        ("blueprint_apply", "Edit and compile a Blueprint. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Editor must be closed.",
          {"asset": asset, "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "dry_run": {"type": "boolean"}}, ["asset", "operations", "expected_revision"]),
         ("blueprint_create", "Create a normal, animation, widget, interface, macro library or function library Blueprint with operations, compile and save. Function libraries default to the BlueprintFunctionLibrary parent. Animation requires skeleton or template:true and an AnimInstance parent; widget requires a UserWidget parent. Never overwrites assets.",

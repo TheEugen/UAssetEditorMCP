@@ -14,7 +14,8 @@ RepNotify functions and server/client/multicast RPCs. Protocol 2 also edits anim
 node properties/function bindings, retargets AnimBP variables to inherited members,
 edits widget trees/slots/delegate events, checks Function Library signature changes
 against Blueprint callers, deletes assets with referencer checks,
-and fixes redirectors in folders. See [the protocol](docs/protocol.md)
+and fixes redirectors in folders. Lyra experience editing covers class defaults
+and ordered Game Feature Actions. See [the protocol](docs/protocol.md)
 for the precise supported subset.
 
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
@@ -42,6 +43,8 @@ a disposable project.
 ## Install and build
 
 For Epic Launcher UE 5.4.4 on Windows, download the prebuilt plugin and MCP server, extract the ZIP, and follow the included `INSTALL.md`. [Latest Win64 ZIP](https://github.com/TheEugen/UAssetEditorMCP/releases/latest/download/UAssetEditorMCP-UE5.4.4-Win64.zip) · [Buyer installation](INSTALL.md) · [Publish a release from Windows](docs/releases.md)
+
+Project content plugins use their Unreal mount names. For example, list Blueprints with `blueprint_list` and `path: "/ShooterCore/Experiences"`, then use a returned `/ShooterCore/...` package with `blueprint_inspect` and `blueprint_apply`. Enabled Game Feature plugins are mounted automatically.
 
 ### Building from source
 
@@ -196,7 +199,7 @@ type descriptors, component selectors and dependent Blueprint checks.
 
 Suggested instruction for your coding agents:
 
-> Use UAsset Agent to edit normal, Animation, Widget and Function Library Blueprints. Read blueprint_protocol first.
+> Use UAsset Agent to edit normal, Animation, Widget, Function Library and Lyra experience Blueprints. Read blueprint_protocol first.
 > Inspect the asset and use its revision. Construct one batch, dry-run it, inspect
 > compiler diagnostics, then apply it. Use node aliases inside the batch and GUIDs
 > for existing nodes. Never hex-edit .uasset files. Report gameplay behavior that

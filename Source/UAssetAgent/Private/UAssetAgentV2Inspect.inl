@@ -1,6 +1,14 @@
 // Included inside UAssetAgent after the common JSON/reflection helpers.
 static FString BlueprintKind(const UBlueprint* BP)
 {
+    if (BP->BlueprintType == BPTYPE_Const && BP->GetClass() == UBlueprint::StaticClass())
+    {
+        // Lyra is optional. Match the reflected native parent without loading its module.
+        for (const UClass* Parent = BP->ParentClass; Parent; Parent = Parent->GetSuperClass())
+        {
+            if (Parent->GetPathName() == TEXT("/Script/LyraGame.LyraExperienceDefinition")) { return TEXT("experience"); }
+        }
+    }
     if (BP->BlueprintType == BPTYPE_Interface) { return TEXT("interface"); }
     if (BP->BlueprintType == BPTYPE_MacroLibrary) { return TEXT("macro_library"); }
     if (BP->BlueprintType == BPTYPE_FunctionLibrary) { return TEXT("function_library"); }

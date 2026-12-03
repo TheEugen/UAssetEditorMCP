@@ -107,7 +107,7 @@ static TArray<UBlueprint*> ReferencingBlueprints(const UBlueprint* Blueprint, co
 
 static FString MaintenanceFile(IAssetRegistry& Registry, const FString& Package)
 {
-    Require(Package.StartsWith(TEXT("/Game/")) && FPackageName::IsValidLongPackageName(Package), TEXT("Maintenance only supports /Game packages: ") + Package);
+    Require(IsProjectContentPath(Package), TEXT("Maintenance requires a project content package: ") + Package);
     const FString Filename = AssetFilename(Package);
     Require(IFileManager::Get().FileExists(*Filename) && !IFileManager::Get().IsReadOnly(*Filename), TEXT("Asset is missing or read-only: ") + Package);
     Require(!IFileManager::Get().FileExists(*FPaths::ChangeExtension(Filename, TEXT("uexp"))) &&
@@ -182,7 +182,7 @@ static void Maintenance(const FJson& Request, const FJson& Response)
     }
 
     const FString Root = String(Request, TEXT("path"), TEXT("/Game"), false);
-    Require(Root == TEXT("/Game") || (Root.StartsWith(TEXT("/Game/")) && FPackageName::IsValidLongPackageName(Root)), TEXT("path must be a folder under /Game"));
+    Require(IsProjectContentPath(Root, true), TEXT("Expected a project content folder: ") + Root);
     Registry.ScanPathsSynchronous({Root}, true);
     FARFilter Filter;
     Filter.PackagePaths.Add(FName(*Root)); Filter.bRecursivePaths = true;

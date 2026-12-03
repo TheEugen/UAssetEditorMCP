@@ -32,6 +32,21 @@ class ClientTests(unittest.TestCase):
             with self.subTest(request=request), self.assertRaises(agent.AgentError):
                 self.client.execute(request)
 
+    def test_plugin_package_paths(self):
+        asset = "/ShooterCore/Experiences/B_ShooterGame_Elimination"
+        for request in [
+                {"action": "inspect", "asset": asset}, {"action": "list", "path": "/ShooterCore"},
+                {"action": "compile", "path": asset}, {"action": "apply", "asset": asset, "operations": []},
+                {"action": "diff", "a": asset, "b": "/Game/Copy"},
+                {"action": "replace_references", "from": asset, "to": "/Game/Copy", "scope": ["/ShooterCore"]},
+                {"action": "move_asset", "from": asset, "to": "/Game/Copy", "expected_revisions": {asset: "a" * 40}}]:
+            with self.subTest(request=request):
+                agent.validate_request(request)
+        for path in ["/ShooterCore", "/ShooterCore//BP", "/ShooterCore/../BP", "/ShooterCore/BP.BP",
+                     "/ShooterCore\\BP", "C:/Project/Plugins/ShooterCore/Content/BP.uasset", "/Engine/BP"]:
+            with self.subTest(path=path), self.assertRaises(agent.AgentError):
+                agent.validate_request({"action": "inspect", "asset": path})
+
     def test_unreal_launch_uses_argv_and_keeps_structured_errors(self):
         captured = []
         def run(command, **kwargs):
@@ -57,7 +72,7 @@ class ClientTests(unittest.TestCase):
             agent.validate_request(request)
         for request in [
                 {"action": "compile", "path": path} for path in
-                [None, [], "/Engine", "/Gameplay", "/Game/../A", "/Game/A.uasset", "/Game/A/", "/Game//A"]
+                [None, [], "/Engine", "ShooterCore", "/Game/../A", "/Game/A.uasset", "/Game/A/", "/Game//A"]
         ] + [
                 {"action": "compile", "response_mode": "summary"},
                 {"action": "inspect", "asset": "/Game/A", "response_mode": []},
