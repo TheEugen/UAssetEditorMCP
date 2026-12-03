@@ -51,7 +51,24 @@ def duplicate_asset(req, root):
     assert req("inspect", asset=src)["revision"] == preview["source_revision"]
 
 
-CASES = [search_assets, trace_experience, patch_array_entry, duplicate_asset]
+def input_bindings(req, root):
+    src = "/ShooterCore/Input/Mappings/IMC_ShooterGame_KBM"
+    asset = root + "/IMC_Copy"
+    rev = req("asset_inspect", asset=src)["revision"]
+    req("duplicate_asset", **{"from": src, "to": asset}, expected_revision=rev, dry_run=False)
+    before = req("asset_inspect", asset=asset)
+    bindings = before["bindings"]
+    entry = next(b for b in bindings if b["action"] and sum((x["action"], x["key"]) == (b["action"], b["key"]) for x in bindings) == 1)
+    action = entry["action"]
+    ops = [dict(op="edit_input_binding", action=action, key=entry["key"], new_key="F12"),
+           dict(op="add_input_binding", action=action, key="F11"),
+           dict(op="remove_input_binding", action=action, key="F11")]
+    req("asset_apply", asset=asset, expected_revision=before["revision"], operations=ops, dry_run=False)
+    after = req("asset_inspect", asset=asset)["bindings"]
+    assert after == [dict(b, key="F12") if b == entry else b for b in bindings]
+
+
+CASES = [search_assets, trace_experience, patch_array_entry, duplicate_asset, input_bindings]
 
 
 def main():

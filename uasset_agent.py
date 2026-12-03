@@ -388,7 +388,7 @@ def tool_definitions():
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
         ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset's class, editable properties, owned subobjects and revision.",
          {"asset": asset}, ["asset"]),
-        ("blueprint_asset_apply", "Edit reflected properties, array elements and owned subobjects on a non-Blueprint asset. Defaults to a dry run. Read blueprint_protocol for operations.",
+        ("blueprint_asset_apply", "Edit reflected properties, structured array entries, Enhanced Input bindings and owned subobjects on a non-Blueprint asset. Defaults to a dry run. Read blueprint_protocol for operations.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),

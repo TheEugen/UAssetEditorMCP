@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 26
+# UAsset Agent JSON protocol, version 27
+
+### Enhanced Input context bindings
+
+Inspect a mapping context with `blueprint_asset_inspect` to see ordered `bindings` with action package, key, triggers and modifiers. In `blueprint_asset_apply`, select one binding by `action` and Unreal `key`. Use `edit_input_binding` with `new_key` and/or `new_action`; the other mapping settings are retained. `add_input_binding` and `remove_input_binding` take the same action and key pair. Ambiguous selections and duplicate target pairs fail.
 
 ### Duplicate project assets
 

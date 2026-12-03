@@ -34,6 +34,7 @@
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
 #include "HAL/FileManager.h"
+#include "InputCoreTypes.h"
 #include "UObject/StructOnScope.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "Interfaces/IPluginManager.h"
@@ -1582,6 +1583,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentMaintenance.inl"
 #include "UAssetAgentDiff.inl"
 #include "UAssetAgentAnimations.inl"
+#include "UAssetAgentInputBindings.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
 #include "UAssetAgentLevels.inl"
@@ -1637,7 +1639,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 26);
+    Response->SetNumberField(TEXT("protocol_version"), 27);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
