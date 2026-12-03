@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 22
+# UAsset Agent JSON protocol, version 23
+
+### Asset search
+
+Call `blueprint_search_assets` across all project mounts or restrict `path` to a folder such as `/ShooterCore`. Use a case-insensitive `name` substring, exact registry `class`, or `native_parent` such as `/Script/LyraGame.LyraExperienceDefinition`. Results include package, name, class, mount and total match count. Page with `offset` and `limit` (default 100, maximum 1000).
 
 ### Project plugin content
 
