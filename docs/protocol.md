@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 24
+# UAsset Agent JSON protocol, version 25
+
+### Structured array entries
+
+Use `patch_array_entry` with `asset_apply` or Blueprint `apply`. Select one struct array element by zero-based `index` or unique `match` of exported field values. Object and class matches also accept the object path. Optional `owner` selects an owned subobject. Supply only the members to change in `fields`; dotted struct paths are supported. Example: `{"op":"patch_array_entry","property":"GrantedGameplayAbilities","match":{"InputTag":"(TagName=\"InputTag.Weapon.Fire\")"},"fields":{"AbilityLevel":"2"}}`.
 
 ### Experience setting sources
 

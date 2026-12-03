@@ -20,6 +20,8 @@ static FJson DescribeEditableProperties(UObject* Asset)
     return Properties;
 }
 
+#include "UAssetAgentStructFields.inl"
+
 static void EditAssetProperty(UObject* Asset, const FJson& Op, bool AllowInstancedAssignment = true)
 {
     const FString Kind = String(Op, TEXT("op"));
@@ -185,7 +187,7 @@ static UObject* LoadExactAsset(const FString& Package);
 
 static bool IsOwnedObjectOperation(const FString& Kind)
 {
-    return Kind == TEXT("create_subobject") || Kind == TEXT("clone_subobject") || Kind == TEXT("set_subobject_property") ||
+    return Kind == TEXT("patch_array_entry") || Kind == TEXT("create_subobject") || Kind == TEXT("clone_subobject") || Kind == TEXT("set_subobject_property") ||
         Kind == TEXT("move_subobject") || Kind == TEXT("remove_subobject");
 }
 
@@ -206,6 +208,7 @@ static void EditOwnedObject(UObject* Root, const FJson& Op)
 
     const FString OwnerPath = String(Op, TEXT("owner"), FString(), false);
     UObject* Owner = OwnerPath.IsEmpty() ? Root : ResolveOwnedObject(Root, OwnerPath);
+    if (Kind == TEXT("patch_array_entry")) { PatchArrayEntry(Owner, Op); return; }
     const FString Slot = String(Op, TEXT("property"));
     FProperty* Field = FindFProperty<FProperty>(Owner->GetClass(), FName(*Slot));
     Require(EditableAssetField(Field), TEXT("Editable subobject slot not found: ") + Slot);

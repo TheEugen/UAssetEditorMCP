@@ -23,7 +23,21 @@ def trace_experience(req, root):
     assert any("AbilitySet_" in r["asset"] and "DefaultPawnData" in r["via"] for r in rows)
 
 
-CASES = [search_assets, trace_experience]
+def patch_array_entry(req, root):
+    asset = root + "/AbilitySet"
+    field = "GrantedGameplayAbilities"
+    source = "/ShooterCore/Weapons/Rifle/AbilitySet_ShooterRifle"
+    entries = req("asset_inspect", asset=source)["properties"][field]["value"]
+    created = req("asset_create", asset=asset, **{"class": "/Script/LyraGame.LyraAbilitySet"}, properties={field: entries}, dry_run=False)
+    edit = dict(op="patch_array_entry", property=field, index=0, fields={"AbilityLevel": "73"})
+    first = req("asset_apply", asset=asset, expected_revision=created["revision"], operations=[edit], dry_run=False)
+    second = dict(op="patch_array_entry", property=field, match={"AbilityLevel": "73"}, fields={"AbilityLevel": "74"})
+    req("asset_apply", asset=asset, expected_revision=first["revision"], operations=[second], dry_run=False)
+    value = req("asset_inspect", asset=asset)["properties"][field]["value"]
+    assert value == first["properties"][field]["value"].replace("AbilityLevel=73", "AbilityLevel=74") and "AbilityLevel=74" in value
+
+
+CASES = [search_assets, trace_experience, patch_array_entry]
 
 
 def main():

@@ -34,6 +34,7 @@
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
 #include "HAL/FileManager.h"
+#include "UObject/StructOnScope.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "Interfaces/IPluginManager.h"
 #include "K2Node_Timeline.h"
@@ -1635,7 +1636,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 24);
+    Response->SetNumberField(TEXT("protocol_version"), 25);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
