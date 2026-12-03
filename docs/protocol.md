@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 25
+# UAsset Agent JSON protocol, version 26
+
+### Duplicate project assets
+
+Use `blueprint_duplicate_asset` with `from` and `to` package paths. The default preview duplicates in memory, compiles Blueprint copies and examines a scratch serialization for shared dependencies. Save with `dry_run:false` and `source_revision` from the preview as `expected_revision`. The destination must be new. Supports standalone single-file assets across project mounts, including Lyra experiences with owned actions.
 
 ### Structured array entries
 

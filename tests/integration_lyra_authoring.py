@@ -37,7 +37,21 @@ def patch_array_entry(req, root):
     assert value == first["properties"][field]["value"].replace("AbilityLevel=73", "AbilityLevel=74") and "AbilityLevel=74" in value
 
 
-CASES = [search_assets, trace_experience, patch_array_entry]
+def duplicate_asset(req, root):
+    src = "/ShooterCore/Experiences/B_ShooterGame_Elimination"
+    dest = root + "/B_ExperienceCopy"
+    paths = {"from": src, "to": dest}
+    preview = req("duplicate_asset", **paths)
+    assert not preview["saved"] and any("LAS_PP_StandardHUD" in dep for dep in preview["shared_dependencies"])
+    saved = req("duplicate_asset", **paths, expected_revision=preview["source_revision"], dry_run=False)
+    copy = req("inspect", asset=dest)["blueprint"]
+    assert saved["saved"] and copy["kind"] == "experience"
+    actions = copy["default_subobjects"]["Actions"]["items"]
+    assert actions and all(item["owned"] and item["owner"].startswith(dest + ".") for item in actions)
+    assert req("inspect", asset=src)["revision"] == preview["source_revision"]
+
+
+CASES = [search_assets, trace_experience, patch_array_entry, duplicate_asset]
 
 
 def main():

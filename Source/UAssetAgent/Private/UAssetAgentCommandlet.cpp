@@ -1588,6 +1588,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentReferences.inl"
 #include "UAssetAgentReplaceReferences.inl"
 #include "UAssetAgentMove.inl"
+#include "UAssetAgentDuplicate.inl"
 #include "UAssetAgentSearch.inl"
 #include "UAssetAgentTrace.inl"
 #include "UAssetAgentFunctionLibrary.inl"
@@ -1636,11 +1637,12 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 25);
+    Response->SetNumberField(TEXT("protocol_version"), 26);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
     if (Action == TEXT("search_assets")) { SearchAssets(Request, Response); return; }
+    if (Action == TEXT("duplicate_asset")) { DuplicateAssetAction(Request, Response); return; }
     if (Action == TEXT("move_asset")) { MoveAssetAction(Request, Response); return; }
     if (Action == TEXT("asset_inspect") || Action == TEXT("asset_apply") || Action == TEXT("asset_create"))
     { ReflectedAssetAction(Action, Request, Response); return; }

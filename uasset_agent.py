@@ -49,7 +49,7 @@ def validate_request(request):
     action = request.get("action")
     if "repair" in request and (action != "apply" or not isinstance(request["repair"], bool)):
         raise AgentError("repair must be a boolean on apply")
-    if not isinstance(action, str) or action not in {"trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
+    if not isinstance(action, str) or action not in {"duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
         raise AgentError("Unknown action; read blueprint_protocol for supported actions")
     if action == "diff":
         for key in ("a", "b"):
@@ -124,7 +124,7 @@ def validate_request(request):
             raise AgentError("operations must be an array of at most 1000 operations")
         if any(not isinstance(op, dict) or not isinstance(op.get("op"), str) for op in ops):
             raise AgentError("Every operation must be an object with an op string")
-    if action in {"replace_references", "move_asset"}:
+    if action in {"replace_references", "move_asset", "duplicate_asset"}:
         for field in ("from", "to"):
             validate_request({"action": "inspect", "asset": request.get(field)})
     if action == "move_asset" and request.get("dry_run") is False and "expected_revisions" not in request:
@@ -376,6 +376,8 @@ def tool_definitions():
         "include_components": {"type": "boolean", "default": True, "description": "Set false to omit components from full or summary."}}
     definitions = []
     specs = [
+        ("blueprint_duplicate_asset", "Duplicate a standalone asset to a new project package. Preview the shared dependencies, then pass source_revision as expected_revision to save.",
+         {"from": asset, "to": asset, "expected_revision": {"type": "string"}, "dry_run": {"type": "boolean", "default": True}}, ["from", "to"]),
         ("blueprint_trace_experience", "Trace a Lyra experience or search experiences in a mount for settings such as a widget class. Returns source package, revision and editable property paths.",
          {"asset": asset, "path": {"type": "string"}, "search": {"type": "string"}}, []),
         ("blueprint_search_assets", "Search all project assets by folder or mount, name substring, exact asset class or exact native Blueprint parent.",
@@ -578,7 +580,7 @@ def main(argv=None):
                     raise AgentError("Request exceeds 4 MiB")
                 request = read_json(text)
                 if args.dry_run:
-                    if not isinstance(request, dict) or request.get("action") not in {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "level_apply", "asset_apply", "asset_create", "replace_references", "move_asset"}:
+                    if not isinstance(request, dict) or request.get("action") not in {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "level_apply", "asset_apply", "asset_create", "replace_references", "move_asset", "duplicate_asset"}:
                         raise AgentError("--dry-run requires an edit or maintenance request")
                     request["dry_run"] = True
             elif args.command == "functions":
