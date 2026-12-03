@@ -6,6 +6,7 @@ static FString BlueprintKind(const UBlueprint* BP)
         // Lyra is optional. Match the reflected native parent without loading its module.
         for (const UClass* Parent = BP->ParentClass; Parent; Parent = Parent->GetSuperClass())
         {
+            if (Parent->GetPathName() == TEXT("/Script/LyraGame.LyraInventoryItemDefinition")) { return TEXT("item_definition"); }
             if (Parent->GetPathName() == TEXT("/Script/LyraGame.LyraExperienceDefinition")) { return TEXT("experience"); }
         }
     }

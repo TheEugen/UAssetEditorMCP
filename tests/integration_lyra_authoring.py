@@ -86,7 +86,30 @@ def table_rows(req, root):
     assert {**patched, "DisplayDuration": old["fields"]["DisplayDuration"]} == old["fields"]
 
 
-CASES = [search_assets, trace_experience, patch_array_entry, duplicate_asset, input_bindings, table_rows]
+def item_definition(req, root):
+    src = "/ShooterCore/Weapons/Rifle/ID_Rifle"
+    original = req("inspect", asset=src)
+    assert original["blueprint"]["kind"] == "item_definition"
+    dest = root + "/ID_Copy"
+    saved = req("duplicate_asset", **{"from": src, "to": dest}, expected_revision=original["revision"], dry_run=False)
+    desc = req("inspect", asset=dest)["blueprint"]
+    slot = desc["default_subobjects"]["Fragments"]
+    cls = "/Script/LyraGame.InventoryFragment_QuickBarIcon"
+    ops = [dict(op="set_default", property="DisplayName", value="Integration Rifle")]
+    if not any(item["class"] == cls for item in slot["items"]):
+        ops.append({"op": "create_subobject", "property": "Fragments", "class": cls})
+    ops.append({"op": "set_fragment_property", "class": cls, "property": "DisplayNameWhenEquipped", "value": "Equipped Rifle"})
+    preview = req("apply", asset=dest, expected_revision=saved["revision"], operations=ops)
+    assert preview["dry_run"] and not preview["saved"]
+    req("apply", asset=dest, expected_revision=saved["revision"], operations=ops, dry_run=False)
+    loaded = req("inspect", asset=dest)["blueprint"]
+    assert "Integration Rifle" in loaded["defaults"]["DisplayName"]
+    fragment, = [f for f in loaded["default_subobjects"]["Fragments"]["items"] if f["class"] == cls]
+    assert fragment["owned"] and "Equipped Rifle" in fragment["properties"]["DisplayNameWhenEquipped"]["value"]
+    assert req("inspect", asset=src)["revision"] == original["revision"]
+
+
+CASES = [search_assets, trace_experience, patch_array_entry, duplicate_asset, input_bindings, table_rows, item_definition]
 
 
 def main():

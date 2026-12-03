@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 28
+# UAsset Agent JSON protocol, version 29
+
+### Lyra inventory item definitions
+
+Inspect a Blueprint derived from `/Script/LyraGame.LyraInventoryItemDefinition` such as `/ShooterCore/Weapons/Rifle/ID_Rifle`. Full inspection returns `kind: "item_definition"`, defaults and the ordered `default_subobjects.Fragments` slot. Use `blueprint_apply` with its revision and `set_default` for item fields, or create, clone, move, remove and edit owned fragments with the subobject operations. To select a unique fragment by class, use `{"op":"set_fragment_property","class":"/Script/LyraGame.InventoryFragment_QuickBarIcon","property":"DisplayNameWhenEquipped","value":"Rifle"}`. When several fragments match, use their indexed paths. Edits preview by default; save with `dry_run:false`.
 
 ### DataTable rows
 

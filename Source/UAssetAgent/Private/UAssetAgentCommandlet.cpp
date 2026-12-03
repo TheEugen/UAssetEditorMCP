@@ -637,6 +637,7 @@ struct FNodeFilter
 };
 
 #include "UAssetAgentOwnedObjects.inl"
+#include "UAssetAgentItems.inl"
 
 static FJson DescribeBlueprint(UBlueprint* BP, const FJson& Request)
 {
@@ -1642,7 +1643,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 28);
+    Response->SetNumberField(TEXT("protocol_version"), 29);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
@@ -1832,8 +1833,10 @@ static void Execute(const FJson& Request, const FJson& Response)
     Require(BP->GetOutermost()->GetName() == Package,
         TEXT("Asset path resolves to another package through a redirector; use the destination Blueprint package path"));
     const bool Library = BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GetClass() == UBlueprint::StaticClass();
-    const bool Experience = BlueprintKind(BP) == TEXT("experience");
-    Require(Experience || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((BP->GetClass() == UBlueprint::StaticClass() || BP->GetClass() == UAnimBlueprint::StaticClass() ||
+    const FString KindOfBlueprint = BlueprintKind(BP);
+    const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");
+    const bool DefaultsOnly = ItemDefinition || KindOfBlueprint == TEXT("experience");
+    Require(DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((BP->GetClass() == UBlueprint::StaticClass() || BP->GetClass() == UAnimBlueprint::StaticClass() ||
         BP->GetClass() == UWidgetBlueprint::StaticClass()) && BP->BlueprintType == BPTYPE_Normal),
         TEXT("Unsupported Blueprint subclass or type"));
     if (Action == TEXT("components"))
@@ -1911,8 +1914,9 @@ static void Execute(const FJson& Request, const FJson& Response)
         FJson Op = AsObject(Operations[I]);
         const FString Kind = String(Op, TEXT("op"));
         const bool Owned = IsOwnedObjectOperation(Kind);
-        Require(!Experience || Owned || Kind == TEXT("set_default"), TEXT("Experience Blueprints support class defaults and inline actions"));
-        if (Owned || Experience) { DefaultObjectOperations.Add(I); }
+        const bool FragmentEdit = ItemDefinition && Kind == TEXT("set_fragment_property");
+        Require(!DefaultsOnly || Owned || FragmentEdit || Kind == TEXT("set_default"), TEXT("This Blueprint supports class defaults and owned subobjects"));
+        if (Owned || DefaultsOnly) { DefaultObjectOperations.Add(I); }
         else { Editor.Apply(Op); }
     }
     Response->RemoveField(TEXT("operation_index"));
@@ -1925,7 +1929,7 @@ static void Execute(const FJson& Request, const FJson& Response)
     { Require(Editor.CompileCurrent(), TEXT("Blueprint compilation failed after setting defaults; no asset was saved")); }
     if (!DefaultObjectOperations.IsEmpty())
     {
-        Require(Experience || BlueprintKind(BP) == TEXT("normal"), TEXT("Owned subobject editing requires a normal or experience Blueprint"));
+        Require(DefaultsOnly || KindOfBlueprint == TEXT("normal"), TEXT("Owned subobject editing requires a normal, experience or item-definition Blueprint"));
         Require(Action == TEXT("create") || Request->HasField(TEXT("expected_revision")),
             TEXT("Class default object edits require expected_revision from inspection"));
         Require(BP->GeneratedClass != nullptr, TEXT("Blueprint has no generated class"));
@@ -1942,6 +1946,7 @@ static void Execute(const FJson& Request, const FJson& Response)
                     TEXT("Use subobject operations to edit an instanced default: ") + Property);
                 Editor.SetDefault(Property, ValueString(Op, TEXT("value")));
             }
+            else if (ItemDefinition && String(Op, TEXT("op")) == TEXT("set_fragment_property")) { SetItemFragmentProperty(CDO, Op); }
             else { EditOwnedObject(CDO, Op); }
         }
         Response->RemoveField(TEXT("operation_index"));
@@ -1962,7 +1967,7 @@ static void Execute(const FJson& Request, const FJson& Response)
         Response->SetObjectField(TEXT("blueprint"), DescribeBlueprint(BP, Request));
         Response->SetStringField(TEXT("previous_revision"), Before);
     }
-    bool DryRun = Boolean(Request, TEXT("dry_run"), Experience || !DefaultObjectOperations.IsEmpty());
+    bool DryRun = Boolean(Request, TEXT("dry_run"), DefaultsOnly || !DefaultObjectOperations.IsEmpty());
     Response->SetBoolField(TEXT("dry_run"), DryRun);
     if (DryRun) { return; }
     // Detect a file changed by another process while this commandlet was compiling.
