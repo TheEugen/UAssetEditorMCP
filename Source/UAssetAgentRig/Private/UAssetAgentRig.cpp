@@ -23,7 +23,7 @@ void Check(bool Value, const FString& Error)
 FString String(const FJsonObject& Object, const TCHAR* Key, bool Required = true)
 {
     FString Value;
-    Check(Object.TryGetStringField(Key, Value) || !Required, FString(TEXT("Expected string: ")) + Key);
+    Check(Object.TryGetStringField(Key, Value) || (!Required && !Object.HasField(Key)), FString(TEXT("Expected string: ")) + Key);
     Check(!Required || !Value.IsEmpty(), FString(TEXT("Expected nonempty string: ")) + Key);
     return Value;
 }
@@ -112,7 +112,8 @@ void Describe(UControlRigBlueprint* Blueprint, const FJsonObject& Request, FJson
         FJson Entry = MakeShared<FJsonObject>();
         Entry->SetStringField(TEXT("name"), Key.Name.ToString());
         Entry->SetStringField(TEXT("type"), StaticEnum<ERigElementType>()->GetNameStringByValue(int64(Key.Type)));
-        Entry->SetStringField(TEXT("initial_local_transform"), Blueprint->Hierarchy->GetLocalTransform(Key, true).ToString());
+        if (Blueprint->Hierarchy->Find<FRigTransformElement>(Key))
+        { Entry->SetStringField(TEXT("initial_local_transform"), Blueprint->Hierarchy->GetLocalTransform(Key, true).ToString()); }
         Hierarchy.Add(Json(Entry));
     }
     Result->SetArrayField(TEXT("hierarchy"), Hierarchy);
@@ -127,7 +128,7 @@ void Edit(UControlRigBlueprint* Blueprint, const FJsonObject& Op, FJsonObject& R
         const int64 Type = StaticEnum<ERigElementType>()->GetValueByNameString(String(Op, TEXT("type")));
         Check(Type != INDEX_NONE, TEXT("Unknown rig element type"));
         FRigElementKey Key(FName(*String(Op, TEXT("name"))), ERigElementType(Type));
-        Check(Blueprint->Hierarchy->Contains(Key), TEXT("Rig hierarchy element not found"));
+        Check(Blueprint->Hierarchy->Find<FRigTransformElement>(Key) != nullptr, TEXT("Rig hierarchy transform element not found"));
         FTransform Transform;
         Check(Transform.InitFromString(String(Op, TEXT("value"))) && !Transform.ContainsNaN(), TEXT("Invalid transform"));
         Blueprint->Hierarchy->Modify();
@@ -155,7 +156,10 @@ void Edit(UControlRigBlueprint* Blueprint, const FJsonObject& Op, FJsonObject& R
     else if (Kind == TEXT("remove_rig_node"))
     { Success = Controller->RemoveNodeByName(FName(*String(Op, TEXT("name"))), false); }
     else if (Kind == TEXT("set_rig_pin_default"))
-    { Success = Controller->SetPinDefaultValue(String(Op, TEXT("pin")), String(Op, TEXT("value"), false), true, false); }
+    {
+        Check(Op.HasField(TEXT("value")), TEXT("Pin default requires a value"));
+        Success = Controller->SetPinDefaultValue(String(Op, TEXT("pin")), String(Op, TEXT("value"), false), true, false);
+    }
     else if (Kind == TEXT("connect_rig_pins"))
     { Success = Controller->AddLink(String(Op, TEXT("from")), String(Op, TEXT("to")), false); }
     else if (Kind == TEXT("disconnect_rig_pins"))

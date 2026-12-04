@@ -20,12 +20,28 @@ static void ControlRigAction(const FString& Action, UBlueprint* Blueprint, const
     IAssetRegistry& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
     MaintenanceFile(Registry, Package);
     Require(Revision(Filename) == Before, TEXT("Control Rig changed during editing"));
-    BackupMaintenance({{Package, Before}}, Response);
+    IFileManager& Files = IFileManager::Get();
+    const FString Scratch = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("UAssetAgent/Staging") / Guid(FGuid::NewGuid()));
+    Require(Files.MakeDirectory(*Scratch, true), TEXT("Could not create rig staging folder"));
+    ON_SCOPE_EXIT { Files.DeleteDirectory(*Scratch, false, true); };
+    const FString Staged = Scratch / FPaths::GetCleanFilename(Filename);
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;
     Save.SaveFlags = SAVE_NoError;
+    Require(UPackage::SavePackage(Blueprint->GetOutermost(), Blueprint, *Staged, Save), TEXT("Could not stage Control Rig"));
+    TArray<FString> Parts;
+    Files.FindFiles(Parts, *(Scratch / TEXT("*")), true, false);
+    Require(Parts.Num() == 1, TEXT("Control Rig requires multiple backing files"));
+    BackupMaintenance({{Package, Before}}, Response);
+    Require(Revision(Filename) == Before, TEXT("Control Rig changed before publication"));
+    ResetLoaders(Blueprint->GetOutermost());
     Response->SetBoolField(TEXT("save_attempted"), true);
-    Require(UPackage::SavePackage(Blueprint->GetOutermost(), Blueprint, *Filename, Save), TEXT("Could not save Control Rig"));
+    if (!Files.Move(*Filename, *Staged, true))
+    {
+        const FString Backup = String(Object(Response, TEXT("backups")), *Package);
+        Response->SetBoolField(TEXT("rollback_failed"), Files.Copy(*Filename, *Backup, true) != COPY_OK);
+        Require(false, TEXT("Could not publish Control Rig; inspect backup and rollback status"));
+    }
     Response->SetBoolField(TEXT("saved"), true);
     Response->SetStringField(TEXT("revision"), Revision(Filename));
 }

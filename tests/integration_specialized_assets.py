@@ -50,6 +50,9 @@ def control_rig(req, root):
         dict(op="disconnect_rig_pins", **{"from": "AuditAddA.Result", "to": "AuditAddB.A"}),
         dict(op="remove_rig_node", name="AuditAddB"),
     ]
+    element = next(e for e in before["blueprint"]["hierarchy"] if e["type"] == "Bone")
+    ops.append(dict(op="set_rig_initial_transform", name=element["name"], type=element["type"],
+                    value="1.000000,2.000000,3.000000|0.000000,0.000000,0.000000|1.000000,1.000000,1.000000"))
     req("apply", asset=dest, expected_revision=before["revision"], operations=ops, dry_run=True)
     assert req("inspect", asset=dest)["revision"] == before["revision"]
     req("apply", asset=dest, expected_revision=before["revision"], operations=ops, dry_run=False)
@@ -58,6 +61,8 @@ def control_rig(req, root):
     node, = [node for node in nodes if node["name"] == "AuditAddA"]
     assert float(next(pin["default"] for pin in node["pins"] if pin["path"] == "AuditAddA.A")) == 7.5
     assert not any(node["name"] == "AuditAddB" for node in nodes)
+    edited = next(e for e in after["hierarchy"] if e["name"] == element["name"] and e["type"] == element["type"])
+    assert edited["initial_local_transform"].startswith("1.000000,2.000000,3.000000|")
     assert req("inspect", asset=source)["revision"] == original["revision"]
 
 
