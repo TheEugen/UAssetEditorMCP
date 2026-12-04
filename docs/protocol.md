@@ -1,4 +1,27 @@
-# UAsset Agent JSON protocol, version 31
+# UAsset Agent JSON protocol, version 32
+
+### User-defined enums and structs
+
+`blueprint_asset_inspect` returns `enum_entries` with stable internal names, display names, values and indices, or `struct_fields` with field GUIDs, friendly names, reflected property names, types and defaults. Native C++ definitions are outside these operations.
+
+Use the following operations in `blueprint_asset_apply`. Enum selectors use the internal `name` returned by inspection. Struct selectors accept a friendly name or field GUID.
+
+| Operation | Fields |
+|---|---|
+| `add_enum_entry` | `display_name` |
+| `rename_enum_entry` | `entry`, `display_name`. Changes the display name while preserving the internal identity. |
+| `remove_enum_entry` | `entry` |
+| `move_enum_entry` | `entry`, zero-based target `index` |
+| `add_struct_field` | `name`, Blueprint pin `type`, optional Unreal-text `default` |
+| `rename_struct_field` | `field`, new `name` |
+| `remove_struct_field` | `field` |
+| `set_struct_field_type` | `field`, Blueprint pin `type` |
+| `set_struct_field_default` | `field`, Unreal-text `value` |
+| `move_struct_field` | `field`, `relative_to`, `position` of `before` or `after` |
+
+These operations load the transitive hard referencers before invoking Unreal's enum and structure editor utilities. The preview compiles Blueprint consumers, stages the resulting packages and returns `revisions` and `changed_packages`. To save a type with consumers, repeat the batch with `dry_run:false`, the type's `expected_revision`, and the entire preview `revisions` map as `expected_revisions`. Publication backs up every affected package and attempts rollback if a write fails. A revision mismatch, failed compilation or incomplete reference scan aborts the edit.
+
+Removing entries/fields or changing a field's type uses Unreal's migration behavior and can discard values. Review the preview and consumer diagnostics. Enums and structs must retain at least one entry/field. Referencers must be writable project packages with a single backing file.
 
 ### Control Rig Blueprints
 

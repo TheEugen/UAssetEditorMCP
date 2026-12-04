@@ -18,6 +18,16 @@ and fixes redirectors in folders. Lyra experience editing covers class defaults
 and ordered Game Feature Actions. See [the protocol](docs/protocol.md)
 for the precise supported subset.
 
+Gameplay Ability Blueprints and Editor Utility Blueprints use the existing K2
+operations. Editor Utility Widgets also support widget-tree editing. Control Rig
+inspection and editing use RigVM model graphs, with operations for units, pin
+defaults, connections and initial hierarchy transforms.
+
+User-defined enum entries and struct fields can be added, renamed, reordered and
+removed. Struct field types and defaults can also be edited. These edits preview
+changes to saved consumers and require the preview revision map when publishing
+a change across several packages.
+
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
 properties and a revision. Use `blueprint_asset_apply` to update a property or
 array element and `blueprint_asset_create` to create a data asset. Both preview

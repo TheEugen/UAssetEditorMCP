@@ -60,6 +60,9 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
     Require(Asset && Asset->IsAsset() && Asset->GetOutermost()->GetName() == Package &&
         !Asset->IsA<UBlueprint>() && !Asset->IsA<UObjectRedirector>() && !Asset->IsA<UWorld>(),
         TEXT("Expected a standalone non-Blueprint asset"));
+    if (!Inspect && !Create && Array(Request, TEXT("operations")).ContainsByPredicate([](const TSharedPtr<FJsonValue>& Value)
+        { return IsTypeDefinitionOperation(String(AsObject(Value), TEXT("op"))); }))
+    { EditTypeDefinitionAction(Asset, Request, Response); return; }
     IUAssetAgentNiagara* Niagara = nullptr;
     if (const UClass* System = FindObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraSystem")); System && Asset->IsA(System))
     {
@@ -93,6 +96,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         }
         if (IsInputMappingContext(Asset)) { FContextBindings(Asset).Describe(Response); }
         Response->SetObjectField(TEXT("properties"), DescribeEditableProperties(Asset));
+        DescribeTypeDefinition(Asset, Response);
         FJson Slots = DescribeOwnedSlots(Asset);
         if (!Slots->Values.IsEmpty()) { Response->SetObjectField(TEXT("subobjects"), Slots); }
     };

@@ -1,5 +1,9 @@
 #include "UAssetAgentCommandlet.h"
 #include "IUAssetAgentRig.h"
+#include "Kismet2/EnumEditorUtils.h"
+#include "Kismet2/StructureEditorUtils.h"
+#include "UserDefinedStructure/UserDefinedStructEditorData.h"
+#include "UObject/UObjectIterator.h"
 #include "IUAssetAgentNiagara.h"
 
 #include "Algo/Find.h"
@@ -1590,6 +1594,9 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentAnimations.inl"
 #include "UAssetAgentInputBindings.inl"
 #include "UAssetAgentDataTables.inl"
+static void DescribeTypeDefinition(UObject* Asset, const FJson& Response);
+static bool IsTypeDefinitionOperation(const FString& Kind);
+static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const FJson& Response);
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
 #include "UAssetAgentLevels.inl"
@@ -1598,6 +1605,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentMove.inl"
 #include "UAssetAgentDuplicate.inl"
 #include "UAssetAgentRig.inl"
+#include "UAssetAgentTypes.inl"
 #include "UAssetAgentSearch.inl"
 #include "UAssetAgentTrace.inl"
 #include "UAssetAgentFunctionLibrary.inl"
@@ -1646,7 +1654,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 31);
+    Response->SetNumberField(TEXT("protocol_version"), 32);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
@@ -2008,6 +2016,7 @@ static void Execute(const FJson& Request, const FJson& Response)
 #include "UAssetAgentCompactTests.inl"
 #include "UAssetAgentV2Tests.inl"
 #include "UAssetAgentPIETests.inl"
+#include "UAssetAgentTypeTests.inl"
 #endif
 
 UUAssetAgentCommandlet::UUAssetAgentCommandlet()

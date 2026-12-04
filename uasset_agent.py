@@ -153,8 +153,8 @@ def validate_request(request):
             raise AgentError("Animation creation requires skeleton or template:true")
     if "expected_revisions" in request:
         revisions = request["expected_revisions"]
-        if action not in {"fixup_redirectors", "replace_references", "move_asset"} or not isinstance(revisions, dict):
-            raise AgentError("expected_revisions must be a fixup_redirectors, replace_references or move_asset revision map")
+        if action not in {"fixup_redirectors", "replace_references", "move_asset", "asset_apply"} or not isinstance(revisions, dict):
+            raise AgentError("expected_revisions requires a supported multi-package edit action and a revision map")
         for asset, revision in revisions.items():
             validate_request({"action": "inspect", "asset": asset, "expected_revision": revision})
     if action in {"material_apply", "level_apply", "asset_apply"} or "expected_revision" in request:
@@ -391,8 +391,9 @@ def tool_definitions():
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
         ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset's class, editable properties, owned subobjects and revision.",
          {"asset": asset}, ["asset"]),
-        ("blueprint_asset_apply", "Edit reflected properties, structured array entries, Enhanced Input bindings and owned subobjects on a non-Blueprint asset. Defaults to a dry run. Read blueprint_protocol for operations.",
+        ("blueprint_asset_apply", "Edit enum entries, struct definitions, reflected properties, structured array entries, Enhanced Input bindings and owned subobjects on a non-Blueprint asset. Defaults to a dry run. Read blueprint_protocol for operations.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+          "expected_revisions": {"type": "object", "description": "Enum/struct saves with consumers require the revisions map returned by preview.", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),
         ("blueprint_asset_create", "Create a concrete data asset or an asset with a compatible headless factory, including initial properties and owned subobjects. Defaults to a dry run.",
