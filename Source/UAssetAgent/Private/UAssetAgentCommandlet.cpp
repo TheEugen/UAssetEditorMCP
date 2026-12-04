@@ -1,4 +1,5 @@
 #include "UAssetAgentCommandlet.h"
+#include "IUAssetAgentRig.h"
 #include "IUAssetAgentNiagara.h"
 
 #include "Algo/Find.h"
@@ -1596,6 +1597,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentReplaceReferences.inl"
 #include "UAssetAgentMove.inl"
 #include "UAssetAgentDuplicate.inl"
+#include "UAssetAgentRig.inl"
 #include "UAssetAgentSearch.inl"
 #include "UAssetAgentTrace.inl"
 #include "UAssetAgentFunctionLibrary.inl"
@@ -1644,7 +1646,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 30);
+    Response->SetNumberField(TEXT("protocol_version"), 31);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
@@ -1833,6 +1835,8 @@ static void Execute(const FJson& Request, const FJson& Response)
     Require(BP != nullptr, TEXT("Blueprint could not be loaded/created"));
     Require(BP->GetOutermost()->GetName() == Package,
         TEXT("Asset path resolves to another package through a redirector; use the destination Blueprint package path"));
+    if (BP->GetClass()->GetPathName() == TEXT("/Script/ControlRigDeveloper.ControlRigBlueprint"))
+    { ControlRigAction(Action, BP, Request, Response); return; }
     const bool Library = BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GetClass() == UBlueprint::StaticClass();
     const FString KindOfBlueprint = BlueprintKind(BP);
     const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");

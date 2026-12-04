@@ -34,7 +34,34 @@ def specialized_blueprints(req, root):
         assert req("inspect", asset=source)["revision"] == original["revision"]
 
 
-CASES = [specialized_blueprints]
+def control_rig(req, root):
+    source = "/Game/Characters/Heroes/Mannequin/Rig/CR_Mannequin_Procedural"
+    original = req("inspect", asset=source)
+    assert original["blueprint"]["kind"] == "control_rig"
+    dest = root + "/CR_Copy"
+    req("duplicate_asset", **{"from": source, "to": dest},
+        expected_revision=original["revision"], dry_run=False)
+    before = req("inspect", asset=dest)
+    ops = [
+        dict(op="add_rig_unit", name="AuditAddA", struct="/Script/ControlRig.RigUnit_MathFloatAdd"),
+        dict(op="add_rig_unit", name="AuditAddB", struct="/Script/ControlRig.RigUnit_MathFloatAdd"),
+        dict(op="set_rig_pin_default", pin="AuditAddA.A", value="7.5"),
+        dict(op="connect_rig_pins", **{"from": "AuditAddA.Result", "to": "AuditAddB.A"}),
+        dict(op="disconnect_rig_pins", **{"from": "AuditAddA.Result", "to": "AuditAddB.A"}),
+        dict(op="remove_rig_node", name="AuditAddB"),
+    ]
+    req("apply", asset=dest, expected_revision=before["revision"], operations=ops, dry_run=True)
+    assert req("inspect", asset=dest)["revision"] == before["revision"]
+    req("apply", asset=dest, expected_revision=before["revision"], operations=ops, dry_run=False)
+    after = req("inspect", asset=dest)["blueprint"]
+    nodes = [node for graph in after["rig_graphs"] for node in graph["nodes"]]
+    node, = [node for node in nodes if node["name"] == "AuditAddA"]
+    assert float(next(pin["default"] for pin in node["pins"] if pin["path"] == "AuditAddA.A")) == 7.5
+    assert not any(node["name"] == "AuditAddB" for node in nodes)
+    assert req("inspect", asset=source)["revision"] == original["revision"]
+
+
+CASES = [specialized_blueprints, control_rig]
 
 
 def main():

@@ -1,4 +1,10 @@
-# UAsset Agent JSON protocol, version 30
+# UAsset Agent JSON protocol, version 31
+
+### Control Rig Blueprints
+
+Use Blueprint inspect/apply for Control Rig assets. Inspection returns `kind:"control_rig"`, `rig_graphs` with node and pin paths, and hierarchy initial local transforms. Summary omits nodes and links. Graph mode selects a RigVM graph by its returned path. Apply requires `expected_revision` and defaults to preview.
+
+Operations are `add_rig_unit` (`struct`, unique `name`, optional `x`, `y`), `remove_rig_node` (`name`), `set_rig_pin_default` (`pin`, `value`), `connect_rig_pins` and `disconnect_rig_pins` (`from`, `to`). Each accepts optional `graph`, defaulting to the root model. `set_rig_initial_transform` takes hierarchy element `name`, `type`, and a transform string in the format returned by inspection. Graph edits use the RigVM controller and compile before saving. The ControlRig plugin and UAssetAgentRig module must be available.
 
 ### Specialized K2 Blueprints
 
