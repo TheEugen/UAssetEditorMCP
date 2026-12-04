@@ -1,4 +1,8 @@
-# UAsset Agent JSON protocol, version 29
+# UAsset Agent JSON protocol, version 30
+
+### Specialized K2 Blueprints
+
+Gameplay Ability Blueprints and Editor Utility Blueprints support the normal Blueprint inspection and edit operations. Editor Utility Widget Blueprints support widget trees, events, slots, defaults and graphs through the Widget Blueprint operations. These retain their original asset subclass and use Unreal's registered compiler. Inspect the returned class and kind before editing.
 
 ### Lyra inventory item definitions
 

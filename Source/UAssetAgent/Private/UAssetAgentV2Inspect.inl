@@ -1,4 +1,18 @@
 // Included inside UAssetAgent after the common JSON/reflection helpers.
+static bool IsStandardClassBlueprint(const UBlueprint* BP)
+{
+    const FString Class = BP->GetClass()->GetPathName();
+    return BP->GetClass() == UBlueprint::StaticClass() ||
+        Class == TEXT("/Script/GameplayAbilities.GameplayAbilityBlueprint") ||
+        Class == TEXT("/Script/Blutility.EditorUtilityBlueprint");
+}
+
+static bool IsSupportedWidgetBlueprint(const UBlueprint* BP)
+{
+    return BP->GetClass() == UWidgetBlueprint::StaticClass() ||
+        BP->GetClass()->GetPathName() == TEXT("/Script/Blutility.EditorUtilityWidgetBlueprint");
+}
+
 static FString BlueprintKind(const UBlueprint* BP)
 {
     if (BP->BlueprintType == BPTYPE_Const && BP->GetClass() == UBlueprint::StaticClass())

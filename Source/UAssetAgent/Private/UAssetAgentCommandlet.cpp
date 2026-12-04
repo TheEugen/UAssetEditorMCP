@@ -650,6 +650,7 @@ static FJson DescribeBlueprint(UBlueprint* BP, const FJson& Request)
     J->SetStringField(TEXT("asset"), BP->GetOutermost()->GetName());
     J->SetStringField(TEXT("parent_class"), BP->ParentClass ? BP->ParentClass->GetPathName() : FString());
     J->SetStringField(TEXT("kind"), BlueprintKind(BP));
+    J->SetStringField(TEXT("asset_class"), BP->GetClass()->GetPathName());
     if (BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GeneratedClass && !Filter.IsSet())
     {
         J->SetStringField(TEXT("generated_class"), BP->GeneratedClass->GetPathName());
@@ -1643,7 +1644,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 29);
+    Response->SetNumberField(TEXT("protocol_version"), 30);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
@@ -1836,8 +1837,8 @@ static void Execute(const FJson& Request, const FJson& Response)
     const FString KindOfBlueprint = BlueprintKind(BP);
     const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");
     const bool DefaultsOnly = ItemDefinition || KindOfBlueprint == TEXT("experience");
-    Require(DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((BP->GetClass() == UBlueprint::StaticClass() || BP->GetClass() == UAnimBlueprint::StaticClass() ||
-        BP->GetClass() == UWidgetBlueprint::StaticClass()) && BP->BlueprintType == BPTYPE_Normal),
+    Require(DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((IsStandardClassBlueprint(BP) || BP->GetClass() == UAnimBlueprint::StaticClass() ||
+        IsSupportedWidgetBlueprint(BP)) && BP->BlueprintType == BPTYPE_Normal),
         TEXT("Unsupported Blueprint subclass or type"));
     if (Action == TEXT("components"))
     {
