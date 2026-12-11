@@ -201,6 +201,7 @@ public:
                 { Errors.Add(MakeShared<FJsonValueString>(Message->ToText().ToString())); }
                 Response.SetArrayField(TEXT("rig_diagnostics"), Errors);
                 Check(Log.NumErrors == 0 && Blueprint->GetCompileLog().NumErrors == 0 && Blueprint->Status != BS_Error, TEXT("Control Rig compilation failed"));
+                if (String(Request, TEXT("response_mode"), false) == TEXT("minimal")) { return true; }
             }
             Describe(Blueprint, Request, Response);
             return true;

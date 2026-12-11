@@ -387,7 +387,7 @@ def tool_definitions():
          {"path": {"type": "string"}, "name": {"type": "string"}, "class": {"type": "string"}, "native_parent": {"type": "string"},
           "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, []),
         ("blueprint_list", "List Blueprints under a /Game or project plugin folder, e.g. /ShooterCore. Defaults to /Game.", {"path": {"type": "string"}}, []),
-        ("blueprint_diff", "Compare two Blueprint packages or MCP backups, matching nodes by GUID. Includes variables, class defaults, components, pins and links.",
+        ("blueprint_diff", "Compare two Blueprint packages or MCP backups. Includes K2 nodes by GUID, variables, class defaults, components, pins, links, Control Rig model graphs and initial hierarchy transforms.",
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
         ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset's class, editable properties, owned subobjects and revision.",
          {"asset": asset}, ["asset"]),

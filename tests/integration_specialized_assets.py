@@ -8,13 +8,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from uasset_agent import Client
 
 
+SPECIALIZED = [
+    ("/ShooterCore/Experiences/Phases/Phase_Playing", "/Script/Engine.PrimaryDataAsset", "Gameplay Ability parent"),
+    ("/Game/Audio/Sounds/EditorUtilities/UB_SetSoundWavesToBink", "/Script/Engine.PrimaryDataAsset", "editor-only class"),
+    ("/Game/Polynesien/Debug/W_Editor_Crosshair", "/Script/UMG.UserWidget", "Blueprint reparenting rules"),
+]
+
+
+def reparent_rules(req, root):
+    for source, parent, error in SPECIALIZED:
+        before = req("inspect", asset=source, response_mode="summary")
+        # The current parent must pass the same checks as a new candidate.
+        failed = req("apply", ok=False, asset=source, expected_revision=before["revision"], dry_run=True,
+                     operations=[dict(op="reparent", parent_class=before["blueprint"]["parent_class"]),
+                                 dict(op="reparent", parent_class=parent)])
+        assert failed.get("operation_index") == 1 and error in failed["error"], failed
+        assert not failed.get("save_attempted") and not failed["saved"]
+
+
 def specialized_blueprints(req, root):
-    sources = [
-        "/ShooterCore/Experiences/Phases/Phase_Playing",
-        "/Game/Audio/Sounds/EditorUtilities/UB_SetSoundWavesToBink",
-        "/Game/Polynesien/Debug/W_Editor_Crosshair",
-    ]
-    for index, source in enumerate(sources):
+    for index, (source, _, _) in enumerate(SPECIALIZED):
         original = req("inspect", asset=source)
         dest = root + "/Specialized_" + str(index)
         req("duplicate_asset", **{"from": source, "to": dest},
@@ -53,9 +66,20 @@ def control_rig(req, root):
     element = next(e for e in before["blueprint"]["hierarchy"] if e["type"] == "Bone")
     ops.append(dict(op="set_rig_initial_transform", name=element["name"], type=element["type"],
                     value="1.000000,2.000000,3.000000|0.000000,0.000000,0.000000|1.000000,1.000000,1.000000"))
-    req("apply", asset=dest, expected_revision=before["revision"], operations=ops, dry_run=True)
+    preview = req("apply", asset=dest, expected_revision=before["revision"], operations=ops,
+                  dry_run=True, response_mode="minimal")
+    assert "blueprint" not in preview and "rig_diagnostics" in preview and not preview["saved"]
+    assert preview["revision"] == before["revision"]
     assert req("inspect", asset=dest)["revision"] == before["revision"]
-    req("apply", asset=dest, expected_revision=before["revision"], operations=ops, dry_run=False)
+    saved = req("apply", asset=dest, expected_revision=before["revision"], operations=ops,
+                dry_run=False, response_mode="minimal")
+    assert "blueprint" not in saved and "rig_diagnostics" in saved and saved["saved"]
+    diff = req("diff", a=saved["backups"][dest], b=dest)
+    assert not diff["identical"]
+    assert any(change["path"][-2:] == ["nodes", "AuditAddA"] and change["change"] == "added"
+               and "rig_graphs" in change["path"] for change in diff["changes"])
+    assert any(change["path"][-2:] == ["Bone:" + element["name"], "initial_local_transform"]
+               for change in diff["changes"])
     after = req("inspect", asset=dest)["blueprint"]
     nodes = [node for graph in after["rig_graphs"] for node in graph["nodes"]]
     node, = [node for node in nodes if node["name"] == "AuditAddA"]
@@ -66,7 +90,7 @@ def control_rig(req, root):
     assert req("inspect", asset=source)["revision"] == original["revision"]
 
 
-CASES = [specialized_blueprints, control_rig]
+CASES = [reparent_rules, specialized_blueprints, control_rig]
 
 
 def main():
@@ -77,9 +101,9 @@ def main():
     args = parser.parse_args()
     client = Client(args.project, args.engine)
 
-    def req(action, **kwargs):
+    def req(action, ok=True, **kwargs):
         result = client.execute(dict(action=action, **kwargs))
-        assert result["ok"], (result.get("error"), result["logs"])
+        assert result["ok"] == ok, (result.get("error"), result["logs"])
         return result
 
     root = "/Game/__UAssetAgentTests/Specialized_" + uuid.uuid4().hex

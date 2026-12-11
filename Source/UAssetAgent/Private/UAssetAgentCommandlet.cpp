@@ -1141,6 +1141,7 @@ public:
                 (!BP->SkeletonGeneratedClass || !Parent->IsChildOf(BP->SkeletonGeneratedClass)), TEXT("Re-parenting would create an inheritance cycle"));
             Require((!BP->IsA<UAnimBlueprint>() || Parent->IsChildOf(UAnimInstance::StaticClass())) &&
                 (!BP->IsA<UWidgetBlueprint>() || Parent->IsChildOf(UUserWidget::StaticClass())), TEXT("Parent must match the animation/widget Blueprint kind"));
+            ValidateReparentingRules(BP, Parent);
             Require(!BP->ParentClass || (
                 BP->ParentClass->IsChildOf(AActor::StaticClass()) == Parent->IsChildOf(AActor::StaticClass()) &&
                 BP->ParentClass->IsChildOf(UActorComponent::StaticClass()) == Parent->IsChildOf(UActorComponent::StaticClass())),
@@ -1590,6 +1591,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 }
 
 #include "UAssetAgentMaintenance.inl"
+#include "UAssetAgentRig.inl"
 #include "UAssetAgentDiff.inl"
 #include "UAssetAgentAnimations.inl"
 #include "UAssetAgentInputBindings.inl"
@@ -1604,7 +1606,6 @@ static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const
 #include "UAssetAgentReplaceReferences.inl"
 #include "UAssetAgentMove.inl"
 #include "UAssetAgentDuplicate.inl"
-#include "UAssetAgentRig.inl"
 #include "UAssetAgentTypes.inl"
 #include "UAssetAgentSearch.inl"
 #include "UAssetAgentTrace.inl"
@@ -1843,7 +1844,7 @@ static void Execute(const FJson& Request, const FJson& Response)
     Require(BP != nullptr, TEXT("Blueprint could not be loaded/created"));
     Require(BP->GetOutermost()->GetName() == Package,
         TEXT("Asset path resolves to another package through a redirector; use the destination Blueprint package path"));
-    if (BP->GetClass()->GetPathName() == TEXT("/Script/ControlRigDeveloper.ControlRigBlueprint"))
+    if (IsControlRigBlueprint(BP))
     { ControlRigAction(Action, BP, Request, Response); return; }
     const bool Library = BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GetClass() == UBlueprint::StaticClass();
     const FString KindOfBlueprint = BlueprintKind(BP);

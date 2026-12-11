@@ -13,6 +13,28 @@ static bool IsSupportedWidgetBlueprint(const UBlueprint* BP)
         BP->GetClass()->GetPathName() == TEXT("/Script/Blutility.EditorUtilityWidgetBlueprint");
 }
 
+static void ValidateReparentingRules(const UBlueprint* BP, const UClass* Parent)
+{
+    TSet<const UClass*> Allowed, Disallowed;
+    BP->GetReparentingRules(Allowed, Disallowed);
+    // These optional asset classes inherit UBlueprint's empty rules in UE 5.4.
+    const FString AssetClass = BP->GetClass()->GetPathName();
+    if (AssetClass == TEXT("/Script/GameplayAbilities.GameplayAbilityBlueprint"))
+    {
+        const UClass* Ability = FindObject<UClass>(nullptr, TEXT("/Script/GameplayAbilities.GameplayAbility"));
+        Require(Ability && Parent->IsChildOf(Ability), TEXT("Gameplay Ability parent must derive from GameplayAbility"));
+    }
+    if (AssetClass == TEXT("/Script/Blutility.EditorUtilityBlueprint"))
+    {
+        Require(IsEditorOnlyObject(Parent), TEXT("Editor Utility parent must be an editor-only class"));
+        Disallowed.Add(UWidget::StaticClass());
+    }
+    bool Matches = Allowed.IsEmpty();
+    for (const UClass* Base : Allowed) { Matches |= Parent->IsChildOf(Base); }
+    for (const UClass* Base : Disallowed) { if (Parent->IsChildOf(Base)) { Matches = false; break; } }
+    Require(Matches, TEXT("Parent violates Blueprint reparenting rules for ") + AssetClass);
+}
+
 static FString BlueprintKind(const UBlueprint* BP)
 {
     if (BP->BlueprintType == BPTYPE_Const && BP->GetClass() == UBlueprint::StaticClass())

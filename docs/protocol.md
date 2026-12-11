@@ -33,6 +33,8 @@ Operations are `add_rig_unit` (`struct`, unique `name`, optional `x`, `y`), `rem
 
 Gameplay Ability Blueprints and Editor Utility Blueprints support the normal Blueprint inspection and edit operations. Editor Utility Widget Blueprints support widget trees, events, slots, defaults and graphs through the Widget Blueprint operations. These retain their original asset subclass and use Unreal's registered compiler. Inspect the returned class and kind before editing.
 
+`reparent` respects the Blueprint subclass's allowed and disallowed parent classes. Gameplay Ability parents must derive from `GameplayAbility`. Editor Utility Blueprints require editor-only parents outside the widget hierarchy. Editor Utility Widget parents must derive from `EditorUtilityWidget`.
+
 ### Lyra inventory item definitions
 
 Inspect a Blueprint derived from `/Script/LyraGame.LyraInventoryItemDefinition` such as `/ShooterCore/Weapons/Rifle/ID_Rifle`. Full inspection returns `kind: "item_definition"`, defaults and the ordered `default_subobjects.Fragments` slot. Use `blueprint_apply` with its revision and `set_default` for item fields, or create, clone, move, remove and edit owned fragments with the subobject operations. To select a unique fragment by class, use `{"op":"set_fragment_property","class":"/Script/LyraGame.InventoryFragment_QuickBarIcon","property":"DisplayNameWhenEquipped","value":"Rifle"}`. When several fragments match, use their indexed paths. Edits preview by default; save with `dry_run:false`.
@@ -1029,7 +1031,9 @@ To reuse a Lyra fragment in another item-definition Blueprint, add an operation 
 
 ### Blueprint diff
 
-Call `blueprint_diff` with `a` and `b`. Either may be a project content package or an absolute .uasset file under this project's Saved/UAssetAgent/Backups directory. Optional `normalize_paths` maps folder prefixes such as `{"/Game/Older/":"/Game/Newer/"}`. The response contains `identical` and ordered changes with a path, change kind, and before/after values. Node paths contain their GUID.
+Call `blueprint_diff` with `a` and `b`. Either may be a project content package or an absolute .uasset file under this project's Saved/UAssetAgent/Backups directory. Optional `normalize_paths` maps folder prefixes such as `{"/Game/Older/":"/Game/Newer/"}`. The response contains `identical` and ordered changes with a path, change kind, and before/after values. K2 node paths contain their GUID.
+
+Control Rig comparisons also include the RigVM model and hierarchy. Changes under `blueprint.rig_graphs` identify graphs by model path, nodes by name and pins by path. Links are compared by their endpoints. Changes under `blueprint.hierarchy` use the element type and name (for example, `Bone:root`) and include initial local transforms.
 
 ### Typed async nodes and multicast delegates
 

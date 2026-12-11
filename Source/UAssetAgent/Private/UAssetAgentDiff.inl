@@ -1,3 +1,21 @@
+static FJson DescribeDiffBlueprint(UBlueprint* BP)
+{
+    FJson Request = MakeShared<FJsonObject>();
+    FJson Snapshot = DescribeBlueprint(BP, Request);
+    if (IsControlRigBlueprint(BP))
+    {
+        // Read the loaded model directly, including backups on temporary mounts.
+        Request->SetStringField(TEXT("action"), TEXT("inspect"));
+        FJson Response = MakeShared<FJsonObject>();
+        RunControlRig(BP, Request, Response);
+        const FJson Rig = Object(Response, TEXT("blueprint"));
+        Snapshot->SetStringField(TEXT("kind"), String(Rig, TEXT("kind")));
+        Snapshot->SetArrayField(TEXT("rig_graphs"), Array(Rig, TEXT("rig_graphs"), true));
+        Snapshot->SetArrayField(TEXT("hierarchy"), Array(Rig, TEXT("hierarchy"), true));
+    }
+    return Snapshot;
+}
+
 static FJson DiffSnapshot(const FString& Source, FString& Package)
 {
     UBlueprint* BP = nullptr;
@@ -34,10 +52,10 @@ static FJson DiffSnapshot(const FString& Source, FString& Package)
         BP = FindObject<UBlueprint>(Loaded, *FPackageName::GetLongPackageAssetName(Summary.PackageName));
         Package = TempName;
         Require(BP && BP->GetOutermost() == Loaded, TEXT("Backup does not contain its Blueprint"));
-        return DescribeBlueprint(BP, MakeShared<FJsonObject>());
+        return DescribeDiffBlueprint(BP);
     }
     Require(BP && BP->GetOutermost()->GetName() == Package, TEXT("Expected a Blueprint package"));
-    return DescribeBlueprint(BP, MakeShared<FJsonObject>());
+    return DescribeDiffBlueprint(BP);
 }
 
 static void DiffInputAction(const FJson& Request, const FJson& Response)

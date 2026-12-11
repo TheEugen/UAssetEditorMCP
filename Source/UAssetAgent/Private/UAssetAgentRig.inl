@@ -1,3 +1,16 @@
+static bool IsControlRigBlueprint(const UBlueprint* Blueprint)
+{
+    return Blueprint->GetClass()->GetPathName() == TEXT("/Script/ControlRigDeveloper.ControlRigBlueprint");
+}
+
+static void RunControlRig(UBlueprint* Blueprint, const FJson& Request, const FJson& Response)
+{
+    IUAssetAgentRig* Rig = FModuleManager::LoadModulePtr<IUAssetAgentRig>(TEXT("UAssetAgentRig"));
+    Require(Rig != nullptr, TEXT("Control Rig editing module could not load; enable the ControlRig plugin"));
+    FString Error;
+    Require(Rig->Run(Blueprint, *Request, *Response, Error), Error);
+}
+
 static void ControlRigAction(const FString& Action, UBlueprint* Blueprint, const FJson& Request, const FJson& Response)
 {
     Require(Action == TEXT("inspect") || Action == TEXT("apply"), TEXT("Control Rig supports inspect and apply"));
@@ -12,10 +25,7 @@ static void ControlRigAction(const FString& Action, UBlueprint* Blueprint, const
         Require(String(Request, TEXT("expected_revision")) == Before, TEXT("Revision conflict"));
         Response->SetBoolField(TEXT("dry_run"), Preview);
     }
-    IUAssetAgentRig* Rig = FModuleManager::LoadModulePtr<IUAssetAgentRig>(TEXT("UAssetAgentRig"));
-    Require(Rig != nullptr, TEXT("Control Rig editing module could not load; enable the ControlRig plugin"));
-    FString Error;
-    Require(Rig->Run(Blueprint, *Request, *Response, Error), Error);
+    RunControlRig(Blueprint, Request, Response);
     if (!Apply || Preview) { return; }
     IAssetRegistry& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
     MaintenanceFile(Registry, Package);
