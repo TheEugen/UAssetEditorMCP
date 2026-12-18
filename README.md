@@ -28,9 +28,10 @@ removed. Struct field types and defaults can also be edited. These edits preview
 changes to saved consumers and require the preview revision map when publishing
 a change across several packages.
 
-On Win64, [protocol 33](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
-adds FBX static mesh import, PNG texture import, mesh measurements and material
-slot editing. Both import tools preview by default. Configure trusted import
+On Win64, [protocol 34](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
+supports FBX static mesh import, PNG texture import, mesh measurements and material
+slot editing. Use `"lods":"from_file"` to preserve authored FBX detail levels.
+Both import tools preview by default. Configure trusted import
 folders in the project's `DefaultEngine.ini`.
 
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected

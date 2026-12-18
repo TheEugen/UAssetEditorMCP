@@ -9,6 +9,7 @@ public class UAssetAgent : ModuleRules
         if (Target.Platform == UnrealTargetPlatform.Win64)
         {
             PublicSystemLibraries.Add("bcrypt.lib");
+            PrivateDependencyModuleNames.Add("FBX");
         }
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
         PrivateDependencyModuleNames.AddRange(new[] {

@@ -4,6 +4,16 @@ static void DescribeStaticMesh(UStaticMesh* Mesh, const FJson& Out)
     FStaticMeshCompilingManager::Get().FinishCompilation({Mesh});
     const int32 Lods = Mesh->GetNumLODs();
     Out->SetNumberField(TEXT("lods"), Lods);
+    TArray<TSharedPtr<FJsonValue>> Levels;
+    for (int32 Index = 0; Index < Lods; ++Index)
+    {
+        FJson Level = MakeShared<FJsonObject>();
+        Level->SetNumberField(TEXT("index"), Index);
+        Level->SetNumberField(TEXT("triangles"), Mesh->GetNumTriangles(Index));
+        Level->SetNumberField(TEXT("screen_size"), Mesh->GetRenderData()->ScreenSize[Index].Default);
+        Levels.Add(JsonValue(Level));
+    }
+    Out->SetArrayField(TEXT("lod_details"), Levels);
     Out->SetNumberField(TEXT("triangles"), Lods ? Mesh->GetNumTriangles(0) : 0);
     Out->SetNumberField(TEXT("vertices"), Lods ? Mesh->GetNumVertices(0) : 0);
     Out->SetNumberField(TEXT("uv_channels"), Lods ? Mesh->GetNumUVChannels(0) : 0);
@@ -155,7 +165,74 @@ static void ReadImportSource(const FString& Path, const FJson& Request, const FJ
         TEXT("Source SHA-256 mismatch"));
 }
 
-static UFbxFactory* StaticMeshFactory(const FJson& Request, bool Combine)
+struct FImportLodGroup
+{
+    FString Name;
+    int32 Count;
+};
+
+// UFbxFactory names a split import after its first mesh. Read the actual parent
+// name from the verified copy, keeping the child name intact for UCX matching.
+static TMap<FName, FImportLodGroup> ReadLodGroups(const FString& Copy)
+{
+    FbxManager* Manager = FbxManager::Create();
+    Require(Manager != nullptr, TEXT("Cannot initialize FBX reader"));
+    ON_SCOPE_EXIT { Manager->Destroy(); };
+    FbxIOSettings* Settings = FbxIOSettings::Create(Manager, IOSROOT);
+    Settings->SetBoolProp(IMP_FBX_EXTRACT_EMBEDDED_DATA, false);
+    Settings->SetBoolProp(IMP_FBX_TEXTURE, false);
+    Settings->SetBoolProp(IMP_FBX_MATERIAL, false);
+    Settings->SetBoolProp(IMP_FBX_ANIMATION, false);
+    FbxImporter* Reader = FbxImporter::Create(Manager, "");
+    FbxScene* Scene = FbxScene::Create(Manager, "");
+    Require(Reader->Initialize(TCHAR_TO_UTF8(*Copy), -1, Settings) && Reader->IsFBX() && Reader->Import(Scene),
+        TEXT("Cannot read FBX LOD hierarchy"));
+    TMap<FName, FImportLodGroup> Groups;
+    for (int32 I = 0; I < Scene->GetNodeCount(); ++I)
+    {
+        FbxNode* Node = Scene->GetNode(I);
+        if (!Node->GetNodeAttribute() || Node->GetNodeAttribute()->GetAttributeType() != FbxNodeAttribute::eLODGroup) { continue; }
+        const FString GroupName = UTF8_TO_TCHAR(Node->GetName());
+        ValidName(GroupName);
+        const int32 Count = Node->GetChildCount();
+        Require(Count > 0 && Count <= MAX_STATIC_MESH_LODS, TEXT("Unsupported LOD count for ") + GroupName);
+        for (int32 Level = 0; Level < Count; ++Level)
+        {
+            Require(Node->GetChild(Level)->GetMesh() != nullptr, TEXT("Expected a mesh at every LOD of ") + GroupName);
+        }
+        const FName Base(UTF8_TO_TCHAR(Node->GetChild(0)->GetName()));
+        Require(!Groups.Contains(Base), TEXT("Duplicate LOD base mesh: ") + Base.ToString());
+        Groups.Add(Base, FImportLodGroup{GroupName, Count});
+    }
+    return Groups;
+}
+
+static void ConfigureLods(UStaticMesh* Mesh, int32 Count, const FJson& Request)
+{
+    Require(Mesh->GetNumLODs() == Count && Mesh->GetNumSourceModels() == Count, TEXT("Incomplete FBX LOD chain"));
+    for (int32 I = 0; I < Count; ++I)
+    {
+        Require(Mesh->IsMeshDescriptionValid(I) && Mesh->GetNumTriangles(I) > 0, TEXT("Missing authored FBX LOD geometry"));
+    }
+    if (!Request->HasField(TEXT("lod_screen_sizes"))) { return; }
+    const auto Sizes = Array(Request, TEXT("lod_screen_sizes"));
+    Require(Sizes.Num() == Count, TEXT("lod_screen_sizes requires one value per LOD"));
+    Mesh->bAutoComputeLODScreenSize = false;
+    float Previous = 2.0f;
+    for (int32 I = 0; I < Count; ++I)
+    {
+        double Size = 0;
+        Require(Sizes[I]->Type == EJson::Number && Sizes[I]->TryGetNumber(Size) &&
+            Size >= 0 && Size <= 1 && static_cast<float>(Size) < Previous,
+            TEXT("lod_screen_sizes must decrease strictly within [0, 1]"));
+        Previous = static_cast<float>(Size);
+        Mesh->GetSourceModel(I).ScreenSize = Previous;
+    }
+    Mesh->PostEditChange();
+    FStaticMeshCompilingManager::Get().FinishCompilation({Mesh});
+}
+
+static UFbxFactory* StaticMeshFactory(const FJson& Request, bool Combine, bool ImportLods)
 {
     const FJson Options = Request->HasField(TEXT("options")) ? Object(Request, TEXT("options")) : MakeShared<FJsonObject>();
     const TSet<FString> Keys = {TEXT("uniform_scale"), TEXT("convert_scene"), TEXT("force_front_x"), TEXT("normals"),
@@ -188,7 +265,14 @@ static UFbxFactory* StaticMeshFactory(const FJson& Request, bool Combine)
     Data->bConvertSceneUnit = false;
     Data->bTransformVertexToAbsolute = true;
     Data->bBakePivotInVertex = false;
-    Data->bImportMeshLODs = false;
+    Data->bImportMeshLODs = ImportLods;
+    if (ImportLods)
+    {
+        UI->bAutoComputeLodDistances = true;
+        UI->LodNumber = 0;
+        UI->MinimumLodNumber = 0;
+        Data->StaticMeshLODGroup = NAME_None;
+    }
     Data->bCombineMeshes = Combine;
     Data->bOneConvexHullPerUCX = true;
     Data->bAutoGenerateCollision = Boolean(Options, TEXT("auto_collision"));
@@ -283,7 +367,10 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     const bool MeshImport = Action == TEXT("import_static_mesh");
     const bool Dry = Boolean(Request, TEXT("dry_run"), true);
     const bool Replace = Boolean(Request, TEXT("replace"));
-    const bool Combine = Boolean(Request, TEXT("combine_meshes"), true);
+    bool Combine = Boolean(Request, TEXT("combine_meshes"), true);
+    const bool FromFile = Request->HasField(TEXT("lods"));
+    Require(!FromFile || (MeshImport && String(Request, TEXT("lods")) == TEXT("from_file")), TEXT("Expected lods: from_file on a static mesh"));
+    Require(FromFile || !Request->HasField(TEXT("lod_screen_sizes")), TEXT("lod_screen_sizes requires lods: from_file"));
     FString Source = String(Request, TEXT("source"));
     Source.ReplaceInline(TEXT("\\"), TEXT("/"));
     const FString Destination = MeshImport ? String(Request, TEXT("destination")) : PackagePath(Request);
@@ -294,7 +381,6 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Require(!Flip || Kind == TEXT("normal"), TEXT("flip_green requires a normal map"));
     Require(IsProjectContentPath(Destination, MeshImport), TEXT("Invalid project destination"));
     Require(Source.EndsWith(MeshImport ? TEXT(".fbx") : TEXT(".png")), TEXT("Expected an FBX mesh or PNG texture"));
-    if (MeshImport && Combine) { ValidName(Name); }
     const FJson Materials = Request->HasField(TEXT("materials")) ? Object(Request, TEXT("materials")) : MakeShared<FJsonObject>();
     const FJson Expected = Request->HasField(TEXT("expected_revisions")) ? Object(Request, TEXT("expected_revisions")) : MakeShared<FJsonObject>();
     Require(!(Request->HasField(TEXT("expected_revision")) && Request->HasField(TEXT("expected_revisions"))),
@@ -317,7 +403,14 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Task->bAutomated = true;
     Task->Filename = Copy;
     UFactory* Factory;
-    if (MeshImport) { Factory = StaticMeshFactory(Request, Combine); }
+    TMap<FName, FImportLodGroup> Groups;
+    if (MeshImport)
+    {
+        if (FromFile) { Groups = ReadLodGroups(Copy); }
+        if (!Groups.IsEmpty()) { Combine = false; }
+        if (Combine) { ValidName(Name); }
+        Factory = StaticMeshFactory(Request, Combine, !Groups.IsEmpty());
+    }
     else
     {
         UTextureFactory* TextureFactory = NewObject<UTextureFactory>();
@@ -361,7 +454,10 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
             TEXT("Unexpected factory output"));
         FImportOutput& Item = Outputs.AddDefaulted_GetRef();
         Item.Asset = Asset;
-        Item.Package = MeshImport ? Destination / (Combine ? Name : Asset->GetName()) : Destination;
+        FImportLodGroup Group;
+        const bool Grouped = Groups.RemoveAndCopyValue(Asset->GetFName(), Group);
+        const FString OutputName = Grouped ? Group.Name : (Combine ? Name : Asset->GetName());
+        Item.Package = MeshImport ? Destination / OutputName : Destination;
         Require(IsProjectContentPath(Item.Package) && !Packages.Contains(FName(*Item.Package)), TEXT("Invalid or duplicate output: ") + Item.Package);
         Packages.Add(FName(*Item.Package));
         Item.Filename = AssetFilename(Item.Package);
@@ -385,6 +481,8 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
         if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
         {
             FStaticMeshCompilingManager::Get().FinishCompilation({Mesh});
+            if (Grouped) { ConfigureLods(Mesh, Group.Count, Request); }
+            else { Require(!Request->HasField(TEXT("lod_screen_sizes")), TEXT("lod_screen_sizes requires an FBX LodGroup")); }
             if (Mesh->GetAssetImportData()) { Mesh->GetAssetImportData()->UpdateFilenameOnly(Source); }
             UStaticMesh* Previous = Cast<UStaticMesh>(Item.Previous);
             if (Previous) { FStaticMeshCompilingManager::Get().FinishCompilation({Previous}); }
@@ -400,6 +498,9 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
                     UsedSlots.Add(Slot);
                 }
             }
+            // NullRHI can defer screen-size resolution until the package is
+            // reopened. Use the same engine calculation for previews and saves.
+            Mesh->GetRenderData()->ResolveSectionInfo(Mesh);
             DescribeStaticMesh(Mesh, Item.Result);
             Require(Mesh->GetNumLODs() && Mesh->GetNumTriangles(0) > 0, TEXT("Imported mesh is empty"));
         }
@@ -418,6 +519,7 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
             Response->SetBoolField(TEXT("has_alpha"), Alpha);
         }
     }
+    Require(Groups.IsEmpty(), TEXT("FBX LodGroup did not match an imported mesh"));
     Require(UsedSlots.Num() == Materials->Values.Num(), TEXT("Unknown material slot in materials"));
     Require((Replace == (Replaced > 0)) && (Request->HasField(TEXT("expected_revision")) ? Replaced == 1 : Replaced == Expected->Values.Num()),
         TEXT("replace and expected revisions must match existing outputs"));

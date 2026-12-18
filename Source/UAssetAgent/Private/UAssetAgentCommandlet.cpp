@@ -130,6 +130,7 @@
 #include "Engine/StaticMesh.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshCompiler.h"
+#include "StaticMeshResources.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ConfigCacheIni.h"
 #if PLATFORM_WINDOWS
@@ -137,6 +138,11 @@
 #include "Windows/AllowWindowsPlatformTypes.h"
 #include <bcrypt.h>
 #include "Windows/HideWindowsPlatformTypes.h"
+THIRD_PARTY_INCLUDES_START
+#pragma pack(push, 8)
+#include <fbxsdk.h>
+#pragma pack(pop)
+THIRD_PARTY_INCLUDES_END
 #endif
 
 namespace UAssetAgent
@@ -1673,7 +1679,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 33);
+    Response->SetNumberField(TEXT("protocol_version"), 34);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
     if (Action == TEXT("import_static_mesh") || Action == TEXT("import_texture"))

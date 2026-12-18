@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — protocol 33
+## Unreleased — protocol 34
+
+- Import authored FBX LodGroups by group name with `lods: "from_file"` and
+  optional `lod_screen_sizes`. Import and inspection report triangle counts
+  and screen sizes for every LOD in `lod_details`.
+
+## Protocol 33
 
 - Import FBX static meshes and PNG textures on Win64 with source folder checks,
   optional SHA-256 verification, preview measurements and revision-checked replacement.

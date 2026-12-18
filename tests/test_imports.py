@@ -53,6 +53,23 @@ class ImportTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(agent.AgentError):
                 agent.validate_request(dict(self.mesh, **invalid))
 
+    def test_authored_lods(self):
+        props = next(t["inputSchema"]["properties"] for t in agent.tool_definitions()
+                     if t["name"] == "blueprint_import_static_mesh")
+        self.assertEqual(props["lods"]["enum"], ["from_file"])
+        self.assertEqual(props["lod_screen_sizes"]["maxItems"], 8)
+        mesh = dict(self.mesh, lods="from_file")
+        agent.validate_request(mesh)
+        agent.validate_request(dict(mesh, combine_meshes=False, lod_screen_sizes=[1, .5, .15, 0]))
+        for invalid in (dict(self.mesh, lods=True), dict(self.mesh, lods="generated"),
+                        dict(self.mesh, lod_screen_sizes=[1]), dict(self.texture, lods="from_file")):
+            with self.subTest(invalid=invalid), self.assertRaises(agent.AgentError):
+                agent.validate_request(invalid)
+        for sizes in (None, [], "1", [True], [1, "0.5"], [-1], [1.01], [float("nan")],
+                      [1, .5, .5], [.1, .2], [1 - i / 10 for i in range(9)]):
+            with self.subTest(sizes=sizes), self.assertRaises(agent.AgentError):
+                agent.validate_request(dict(mesh, lod_screen_sizes=sizes))
+
     def test_texture_validation(self):
         agent.validate_request(dict(self.texture, kind="normal", flip_green=True))
         agent.validate_request(dict(self.texture, kind="masks"))

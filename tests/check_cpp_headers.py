@@ -39,7 +39,9 @@ public: UUAssetAgentCommandlet(); virtual int32 Main(const FString& Params) over
         for name in ("Public", "Classes"):
             includes.extend(folder.rglob(name))
     includes.extend((engine / "Intermediate/Build/Win64/UnrealEditor/Inc").glob("*/UHT"))
-    options = ["/nologo", "/c" if args.link else "/Zs", "/MD", "/std:c++20", "/EHsc", "/bigobj", "/utf-8", "/permissive-", "/Zc:__cplusplus",
+    fbx = engine / "Source/ThirdParty/FBX/2020.2"
+    includes.append(fbx / "include")
+    options = ["/nologo", "/DFBXSDK_SHARED", "/c" if args.link else "/Zs", "/MD", "/std:c++20", "/EHsc", "/bigobj", "/utf-8", "/permissive-", "/Zc:__cplusplus",
                '/FI"' + str(definitions) + '"']
     options.extend('/I"' + str(path) + '"' for path in includes)
     options.append('"' + str(translation) + '"')
@@ -56,6 +58,7 @@ public: UUAssetAgentCommandlet(); virtual int32 Main(const FString& Params) over
                     f'/LIBPATH:"{args.msvc / "lib/x64"}"',
                     f'/LIBPATH:"{args.sdk.parent.parent / "Lib" / args.sdk.name / "um/x64"}"',
                     f'/LIBPATH:"{args.sdk.parent.parent / "Lib" / args.sdk.name / "ucrt/x64"}"']
+    libraries.append(fbx / "lib/vs2017/x64/release/libfbxsdk.lib")
     link_options.extend(f'"{path}"' for path in libraries)
     link_response = output / "link.rsp"
     link_response.write_text("\n".join(link_options), encoding="utf-8")

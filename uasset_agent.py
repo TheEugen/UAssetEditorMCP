@@ -66,6 +66,8 @@ def validate_import(request):
     if (single and multiple) or request.get("replace", False) != (single or multiple):
         raise AgentError("Replacement requires replace:true and exactly one revision or revision map")
     if not mesh:
+        if "lods" in request or "lod_screen_sizes" in request:
+            raise AgentError("LOD options require a static mesh")
         if request.get("kind") not in TEXTURE_KINDS:
             raise AgentError("kind must be color, normal or masks")
         if request.get("flip_green") and request["kind"] != "normal":
@@ -73,6 +75,14 @@ def validate_import(request):
         return
     if not is_project_package_path(request.get("destination"), allow_root=True):
         raise AgentError("destination must be a project content folder")
+    if "lods" in request and request["lods"] != "from_file":
+        raise AgentError("lods must be from_file")
+    if "lod_screen_sizes" in request:
+        sizes = request["lod_screen_sizes"]
+        if "lods" not in request or not isinstance(sizes, list) or not 1 <= len(sizes) <= 8 or any(
+                type(value) not in (int, float) or not 0 <= value <= 1 for value in sizes
+        ) or any(a <= b for a, b in zip(sizes, sizes[1:])):
+            raise AgentError("lod_screen_sizes requires lods: from_file and 1-8 strictly decreasing numbers in [0, 1]")
     options = request.get("options", {})
     if not isinstance(options, dict) or set(options).difference(MESH_FLAGS, ("uniform_scale", "normals")):
         raise AgentError("Invalid static mesh options")
@@ -437,6 +447,11 @@ def tool_definitions():
         ("blueprint_import_static_mesh", "Import FBX static meshes. Preview bounds, slots, UVs and collision before saving. Supply revisions to replace.",
          {**import_fields, "destination": {"type": "string", "description": "Project package folder"},
           "combine_meshes": {"type": "boolean", "default": True},
+          "lods": {"type": "string", "enum": ["from_file"],
+                   "description": "Import each FBX LodGroup as one mesh named after the group. Omit for legacy import."},
+          "lod_screen_sizes": {"type": "array", "minItems": 1, "maxItems": 8,
+                               "items": {"type": "number", "minimum": 0, "maximum": 1},
+                               "description": "With lods: from_file, one strictly decreasing value per LOD. Defaults to automatic."},
           "options": {"type": "object", "properties": mesh_options, "additionalProperties": False},
           "materials": {"type": "object", "additionalProperties": {"type": "string"}},
           "expected_revisions": {"type": "object", "additionalProperties": import_fields["expected_revision"]}},

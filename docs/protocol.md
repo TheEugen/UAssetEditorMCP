@@ -1,4 +1,4 @@
-# UAsset Agent JSON protocol, version 33
+# UAsset Agent JSON protocol, version 34
 
 ### Import FBX meshes and PNG textures on Win64
 
@@ -39,6 +39,29 @@ To bind an existing material, add `"materials":{"M_CannonballChain":"/Game/Polyn
 
 Read the ordered `material_slots` array of `{index,name,material}` on each entry in `meshes`. Each entry includes `package`, `revision`, `bounds_cm` (min, max and size in XYZ order), LOD 0 `triangles`, `vertices`, `uv_channels`, total `lods` and `collision` (convex hulls, total simple shapes and complex-as-simple flag). The same measurements are available on `blueprint_asset_inspect`. Import diagnostics appear in `warnings` and `errors` for the file.
 
+#### Authored FBX levels of detail
+
+Set `lods` at the top level of the request. This example previews one palm with four authored levels.
+
+```json
+{
+  "action": "import_static_mesh",
+  "source": "F:/pp-blender-agentic/KAN-192/SM_PalmCollection/r01/SM_PritchardiaPacifica_01.fbx",
+  "destination": "/Game/Polynesien/World/Flora/Palms/Mesh",
+  "lods": "from_file",
+  "lod_screen_sizes": [1.0, 0.45, 0.2, 0.05],
+  "dry_run": true
+}
+```
+
+Each FBX LodGroup becomes a mesh named after the group. Use an Unreal identifier for the group and one mesh child per level in order, up to eight levels. Name collision hulls after the first child, for example `UCX_SM_PritchardiaPacifica_01_LOD0_01`. With groups present, the importer separates groups and loose meshes regardless of `combine_meshes`. Without a group, the usual combine and naming rules apply. Omit `lods` for protocol 33 behavior.
+
+Omit `lod_screen_sizes` for automatic screen sizes. Explicit sizes require a LodGroup and one strictly decreasing number per level in [0, 1]. Import and inspection return an ordered `lod_details` array with `index`, `triangles` and `screen_size` per level. The numeric `lods` count and top-level LOD 0 measurements are unchanged.
+
+When the destination already exists, inspect it first and include `replace:true` and its `expected_revision` even for a preview. The normal material, revision and backup rules apply.
+
+#### Material slot editing
+
 To edit a saved mesh, use `blueprint_asset_apply` with the inspected revision and this operation. Use a zero-based integer instead of a name to select by index.
 
 ```json
@@ -76,6 +99,8 @@ All packages from one file are staged before publication. A failed publication r
 #### Integration test
 
 Run `python tests/integration_imports.py --engine <UE-root> --project <disposable.uproject>` with the plugin enabled and KAN-175 r01 available. For alpha, folder rejection, axis, UCX and rollback checks, add `--fixtures`. In that disposable project, allowlist both the delivery directory and the absolute path of its `Fixtures` folder. Place `Multi.fbx` there with two 20 cm cubes named `PositiveX` and `NegativeX` centred at X = 100 and -200 cm respectively and one matching UCX hull per cube.
+
+Run `python tests/integration_lods.py --engine <UE-root> --project <disposable.uproject>` with the same allowlisted folders and the KAN-190 and KAN-192 r01 deliveries. This checks preview, group naming, collision, one-level fallback, revision-checked replacement, material slots, thresholds and a Blueprint reference after reload.
 
 ### User-defined enums and structs
 
