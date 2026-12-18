@@ -52,7 +52,7 @@ public: UUAssetAgentCommandlet(); virtual int32 Main(const FString& Params) over
                "AssetRegistry", "Projects", "InputCore", "AnimGraph", "AnimGraphRuntime", "AnimationModifiers", "AnimationBlueprintLibrary",
                "TargetPlatform", "GameplayTags", "RHI", "UMG", "UMGEditor", "SlateCore", "MovieScene", "AssetTools")
     libraries = [engine / f"Intermediate/Build/Win64/x64/UnrealEditor/Development/{module}/UnrealEditor-{module}.lib" for module in modules]
-    link_options = ["/NOLOGO", "/DLL", "/OUT:ApiCheck.dll", "Check.obj", "ucrt.lib", "vcruntime.lib", "msvcrt.lib", "kernel32.lib",
+    link_options = ["/NOLOGO", "/DLL", "/OUT:ApiCheck.dll", "Check.obj", "ucrt.lib", "vcruntime.lib", "msvcrt.lib", "kernel32.lib", "bcrypt.lib",
                     f'/LIBPATH:"{args.msvc / "lib/x64"}"',
                     f'/LIBPATH:"{args.sdk.parent.parent / "Lib" / args.sdk.name / "um/x64"}"',
                     f'/LIBPATH:"{args.sdk.parent.parent / "Lib" / args.sdk.name / "ucrt/x64"}"']

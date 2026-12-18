@@ -43,14 +43,63 @@ def is_project_package_path(path, *, allow_root=False):
             and not any(c in "\\:*?\"<>|' ,.&!~@#" or ord(c) < 32 for c in path))
 
 
+IMPORT_ACTIONS = {"import_static_mesh", "import_texture"}
+MESH_FLAGS = ("convert_scene", "force_front_x", "auto_collision", "nanite", "lightmap_uvs")
+NORMAL_METHODS = ("import", "compute", "import_tangents")
+TEXTURE_KINDS = ("color", "normal", "masks")
+
+
+def validate_import(request):
+    mesh = request["action"] == "import_static_mesh"
+    source = request.get("source")
+    suffix = ".fbx" if mesh else ".png"
+    if not isinstance(source, str) or not source.lower().endswith(suffix) or "\0" in source:
+        raise AgentError("source must be a " + suffix + " file under a configured import root")
+    if "source_sha256" in request:
+        digest = request["source_sha256"]
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
+            raise AgentError("source_sha256 must contain 64 hexadecimal digits")
+    for key in ("replace", "combine_meshes" if mesh else "flip_green"):
+        if key in request and not isinstance(request[key], bool):
+            raise AgentError(key + " must be a boolean")
+    single, multiple = "expected_revision" in request, "expected_revisions" in request
+    if (single and multiple) or request.get("replace", False) != (single or multiple):
+        raise AgentError("Replacement requires replace:true and exactly one revision or revision map")
+    if not mesh:
+        if request.get("kind") not in TEXTURE_KINDS:
+            raise AgentError("kind must be color, normal or masks")
+        if request.get("flip_green") and request["kind"] != "normal":
+            raise AgentError("flip_green requires a normal map")
+        return
+    if not is_project_package_path(request.get("destination"), allow_root=True):
+        raise AgentError("destination must be a project content folder")
+    options = request.get("options", {})
+    if not isinstance(options, dict) or set(options).difference(MESH_FLAGS, ("uniform_scale", "normals")):
+        raise AgentError("Invalid static mesh options")
+    if any(key in options and not isinstance(options[key], bool) for key in MESH_FLAGS):
+        raise AgentError("Mesh flags must be booleans")
+    scale = options.get("uniform_scale", 1)
+    if type(scale) not in (int, float) or not 1.17549436e-38 <= scale <= 3.40282346e38:
+        raise AgentError("uniform_scale must be a positive finite float")
+    if options.get("normals", "import") not in NORMAL_METHODS:
+        raise AgentError("Invalid normal import method")
+    materials = request.get("materials", {})
+    if not isinstance(materials, dict) or any(
+            not isinstance(slot, str) or not slot or not isinstance(path, str) or not path.startswith("/")
+            for slot, path in materials.items()):
+        raise AgentError("materials must map slot names to material package paths")
+
+
 def validate_request(request):
     if not isinstance(request, dict):
         raise AgentError("Request must be a JSON object")
     action = request.get("action")
     if "repair" in request and (action != "apply" or not isinstance(request["repair"], bool)):
         raise AgentError("repair must be a boolean on apply")
-    if not isinstance(action, str) or action not in {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
+    if not isinstance(action, str) or action not in IMPORT_ACTIONS | {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
         raise AgentError("Unknown action; read blueprint_protocol for supported actions")
+    if action in IMPORT_ACTIONS:
+        validate_import(request)
     if action == "diff":
         for key in ("a", "b"):
             source = request.get(key)
@@ -90,7 +139,7 @@ def validate_request(request):
             action not in {"inspect", "apply", "create"} or mode not in ("summary", "full") or
             not isinstance(request["include_components"], bool)):
         raise AgentError("include_components must be a boolean and requires summary or full")
-    if action in {"table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
+    if action in {"import_texture", "table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
         asset = request.get("asset", "")
         if not is_project_package_path(asset):
             raise AgentError("asset must be a package path such as /Game/Folder/Asset or /PluginName/Folder/Asset")
@@ -153,7 +202,7 @@ def validate_request(request):
             raise AgentError("Animation creation requires skeleton or template:true")
     if "expected_revisions" in request:
         revisions = request["expected_revisions"]
-        if action not in {"fixup_redirectors", "replace_references", "move_asset", "asset_apply"} or not isinstance(revisions, dict):
+        if action not in {"fixup_redirectors", "replace_references", "move_asset", "asset_apply", "import_static_mesh"} or not isinstance(revisions, dict):
             raise AgentError("expected_revisions requires a supported multi-package edit action and a revision map")
         for asset, revision in revisions.items():
             validate_request({"action": "inspect", "asset": asset, "expected_revision": revision})
@@ -375,7 +424,26 @@ def tool_definitions():
         "graph": {"type": "string", "description": "Required with response_mode graph: exact graph name or object path from a summary."},
         "include_components": {"type": "boolean", "default": True, "description": "Set false to omit components from full or summary."}}
     definitions = []
+    import_fields = {
+        "source": {"type": "string", "description": "Absolute file under a configured import root."},
+        "source_sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
+        "replace": {"type": "boolean", "default": False},
+        "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dry_run": {"type": "boolean", "default": True}}
+    mesh_options = {key: {"type": "boolean", "default": key == "convert_scene"} for key in MESH_FLAGS}
+    mesh_options.update(uniform_scale={"type": "number", "minimum": 1.17549436e-38, "maximum": 3.40282346e38, "default": 1},
+                        normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
     specs = [
+        ("blueprint_import_static_mesh", "Import FBX static meshes. Preview bounds, slots, UVs and collision before saving. Supply revisions to replace.",
+         {**import_fields, "destination": {"type": "string", "description": "Project package folder"},
+          "combine_meshes": {"type": "boolean", "default": True},
+          "options": {"type": "object", "properties": mesh_options, "additionalProperties": False},
+          "materials": {"type": "object", "additionalProperties": {"type": "string"}},
+          "expected_revisions": {"type": "object", "additionalProperties": import_fields["expected_revision"]}},
+         ["source", "destination"]),
+        ("blueprint_import_texture", "Import a PNG as color, DirectX normal or packed masks. Defaults to a dry run.",
+         {**import_fields, "asset": asset, "kind": {"type": "string", "enum": list(TEXTURE_KINDS)},
+          "flip_green": {"type": "boolean", "default": False}}, ["source", "asset", "kind"]),
         ("blueprint_table_inspect", "Inspect DataTable row schema and names, or read one named row. Use add_table_row or patch_table_row in blueprint_asset_apply.",
          {"asset": asset, "row": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
           "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, ["asset"]),
@@ -389,9 +457,9 @@ def tool_definitions():
         ("blueprint_list", "List Blueprints under a /Game or project plugin folder, e.g. /ShooterCore. Defaults to /Game.", {"path": {"type": "string"}}, []),
         ("blueprint_diff", "Compare two Blueprint packages or MCP backups. Includes K2 nodes by GUID, variables, class defaults, components, pins, links, Control Rig model graphs and initial hierarchy transforms.",
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
-        ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset's class, editable properties, owned subobjects and revision.",
+        ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset, including mesh dimensions, collision, material slots, texture settings, editable properties and revision.",
          {"asset": asset}, ["asset"]),
-        ("blueprint_asset_apply", "Edit enum entries, struct definitions, reflected properties, structured array entries, Enhanced Input bindings and owned subobjects on a non-Blueprint asset. Defaults to a dry run. Read blueprint_protocol for operations.",
+        ("blueprint_asset_apply", "Edit mesh material slots, enum entries, struct definitions, reflected properties, structured array entries, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
           "expected_revisions": {"type": "object", "description": "Enum/struct saves with consumers require the revisions map returned by preview.", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
@@ -584,7 +652,7 @@ def main(argv=None):
                     raise AgentError("Request exceeds 4 MiB")
                 request = read_json(text)
                 if args.dry_run:
-                    if not isinstance(request, dict) or request.get("action") not in {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "level_apply", "asset_apply", "asset_create", "replace_references", "move_asset", "duplicate_asset"}:
+                    if not isinstance(request, dict) or request.get("action") not in IMPORT_ACTIONS | {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "level_apply", "asset_apply", "asset_create", "replace_references", "move_asset", "duplicate_asset"}:
                         raise AgentError("--dry-run requires an edit or maintenance request")
                     request["dry_run"] = True
             elif args.command == "functions":

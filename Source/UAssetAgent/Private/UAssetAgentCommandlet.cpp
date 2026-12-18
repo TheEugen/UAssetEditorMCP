@@ -121,6 +121,23 @@
 #include "ObjectTools.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectHash.h"
+#include "AssetImportTask.h"
+#include "Factories/FbxFactory.h"
+#include "Factories/FbxImportUI.h"
+#include "Factories/FbxStaticMeshImportData.h"
+#include "Factories/TextureFactory.h"
+#include "Engine/Texture2D.h"
+#include "Engine/StaticMesh.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshCompiler.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/ConfigCacheIni.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <bcrypt.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 
 namespace UAssetAgent
 {
@@ -1599,6 +1616,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 static void DescribeTypeDefinition(UObject* Asset, const FJson& Response);
 static bool IsTypeDefinitionOperation(const FString& Kind);
 static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const FJson& Response);
+#include "UAssetAgentImports.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
 #include "UAssetAgentLevels.inl"
@@ -1655,9 +1673,11 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 static void Execute(const FJson& Request, const FJson& Response)
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 32);
+    Response->SetNumberField(TEXT("protocol_version"), 33);
     Response->SetBoolField(TEXT("saved"), false);
     MountProjectContentPlugins();
+    if (Action == TEXT("import_static_mesh") || Action == TEXT("import_texture"))
+    { ImportAction(Action, Request, Response); return; }
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
     if (Action == TEXT("search_assets")) { SearchAssets(Request, Response); return; }

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — protocol 33
+
+- Import FBX static meshes and PNG textures on Win64 with source folder checks,
+  optional SHA-256 verification, preview measurements and revision-checked replacement.
+- Inspect mesh bounds, geometry, collision, material slots and texture settings.
+  Bind a material by slot name or index with `set_material_slot`.
+- Stage all meshes from one file together and roll back failed publication.
+
 ## 2.0.0 — protocol 2
 
 - Edit Animation and Widget Blueprints through the existing revision, dry-run,

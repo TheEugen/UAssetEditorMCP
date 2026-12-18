@@ -1,0 +1,61 @@
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import uasset_agent as agent
+
+
+class ImportTests(unittest.TestCase):
+    mesh = dict(action="import_static_mesh", source="F:/pp-blender-agentic/Test.fbx", destination="/Game/Test")
+    texture = dict(action="import_texture", source="F:/pp-blender-agentic/Test.png", asset="/Game/Test/T", kind="color")
+
+    def test_import_mcp_routes_and_defaults(self):
+        for request in (self.mesh, self.texture):
+            client = Mock()
+            client.execute.return_value = {"ok": True, "saved": False}
+            args = request.copy()
+            name = "blueprint_" + args.pop("action")
+            response = agent.dispatch_rpc(dict(jsonrpc="2.0", id=1, method="tools/call",
+                                              params=dict(name=name, arguments=args)), client)
+            self.assertFalse(response["result"]["isError"])
+            self.assertFalse(json.loads(response["result"]["content"][0]["text"])["saved"])
+            client.execute.assert_called_once_with(request)
+            schema = next(tool["inputSchema"] for tool in agent.tool_definitions() if tool["name"] == name)
+            self.assertTrue(schema["properties"]["dry_run"]["default"])
+            self.assertFalse(schema["properties"]["replace"]["default"])
+            self.assertNotIn(request["action"], agent.DISK_QUERIES)
+
+    def test_import_revisions(self):
+        rev = "a" * 40
+        for request in (self.mesh, self.texture):
+            agent.validate_request(request)
+            agent.validate_request(dict(request, dry_run=False, replace=True, expected_revision=rev, source_sha256="B" * 64))
+            for invalid in (dict(replace=True), dict(replace="true"), dict(expected_revision=rev),
+                            dict(source_sha256="g" * 64), dict(source_sha256=3), dict(source="F:/wrong.jpg"),
+                            dict(replace=True, expected_revision=rev, expected_revisions={}),
+                            dict(replace=True, expected_revision="0" * 64)):
+                with self.subTest(invalid=invalid), self.assertRaises(agent.AgentError):
+                    agent.validate_request(dict(request, **invalid))
+        agent.validate_request(dict(self.mesh, combine_meshes=False, replace=True, expected_revisions={"/Game/Test/M": rev}))
+        with self.assertRaises(agent.AgentError):
+            agent.validate_request(dict(self.texture, replace=True, expected_revisions={"/Game/Test/T": rev}))
+
+    def test_mesh_validation(self):
+        agent.validate_request(dict(self.mesh, destination="/Game", materials={"M": "/Game/MI"},
+                                    options={"uniform_scale": 1.5, "normals": "import", "convert_scene": True}))
+        for invalid in (dict(destination="/Engine/Bad"), dict(destination="/Game/../Bad"), dict(combine_meshes=0),
+                        dict(options={"nanite": 1}), dict(options={"uniform_scale": False}),
+                        dict(options={"uniform_scale": -1}), dict(options={"normals": "flat"}),
+                        dict(options={"import_textures": True}), dict(materials={"slot": False})):
+            with self.subTest(invalid=invalid), self.assertRaises(agent.AgentError):
+                agent.validate_request(dict(self.mesh, **invalid))
+
+    def test_texture_validation(self):
+        agent.validate_request(dict(self.texture, kind="normal", flip_green=True))
+        agent.validate_request(dict(self.texture, kind="masks"))
+        for invalid in (dict(asset="/Engine/T"), dict(kind="orm"), dict(flip_green=True), dict(kind="normal", flip_green=1)):
+            with self.subTest(invalid=invalid), self.assertRaises(agent.AgentError):
+                agent.validate_request(dict(self.texture, **invalid))

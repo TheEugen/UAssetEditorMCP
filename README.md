@@ -28,6 +28,11 @@ removed. Struct field types and defaults can also be edited. These edits preview
 changes to saved consumers and require the preview revision map when publishing
 a change across several packages.
 
+On Win64, [protocol 33](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
+adds FBX static mesh import, PNG texture import, mesh measurements and material
+slot editing. Both import tools preview by default. Configure trusted import
+folders in the project's `DefaultEngine.ini`.
+
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
 properties and a revision. Use `blueprint_asset_apply` to update a property or
 array element and `blueprint_asset_create` to create a data asset. Both preview

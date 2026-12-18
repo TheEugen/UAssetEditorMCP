@@ -1,4 +1,81 @@
-# UAsset Agent JSON protocol, version 32
+# UAsset Agent JSON protocol, version 33
+
+### Import FBX meshes and PNG textures on Win64
+
+Close the project editor first. Both tools perform a real import into temporary packages by default. Check the returned measurements, then repeat with `dry_run:false` and the returned `source_sha256` to pin the input. The Python client supplies the action for MCP calls. For CLI requests use the full JSON shown below.
+
+The commandlet reads local files under `F:/pp-blender-agentic` by default. To replace that list, configure the project's `Config/DefaultEngine.ini`. Add one entry for each trusted directory.
+
+```ini
+[UAssetAgent]
++ImportRoots=F:/pp-blender-agentic
++ImportRoots=D:/Art/Deliveries
+```
+
+The commandlet verifies the final Windows file handle against the allowed directories, rejects parent traversal and checks the optional SHA-256 before importing a private copy under the project's Saved directory. Source files must be smaller than 2 GiB. Keep delivery folders separate from project output.
+
+#### Static meshes
+
+Call `blueprint_import_static_mesh` with a project destination **folder**.
+
+```json
+{
+  "action": "import_static_mesh",
+  "source": "F:/pp-blender-agentic/KAN-175/SM_CannonballChain/r01/SM_CannonballChain.fbx",
+  "source_sha256": "9d490a305506cdfd076fb8e807b07b2609d3258a851fcd0c96ab72e8fc3fe3ae",
+  "destination": "/Game/Polynesien/Item/Cannonballs/Mesh",
+  "combine_meshes": true,
+  "options": {
+    "uniform_scale": 1.0, "convert_scene": true, "force_front_x": false,
+    "normals": "import", "auto_collision": false, "nanite": false, "lightmap_uvs": false
+  },
+  "dry_run": true
+}
+```
+
+The example shows the defaults. For `normals`, choose `import`, `compute` or `import_tangents` (normals and tangents). Combined meshes use the FBX file stem. Set `combine_meshes:false` for one package per mesh with its FBX node name and shared scene origin. Use unique Unreal-compatible names. The importer keeps one convex hull per matching `UCX_` mesh. Automatic collision is off by default.
+
+To bind an existing material, add `"materials":{"M_CannonballChain":"/Game/Polynesien/Item/Cannonballs/Material/MI_CannonballChain"}`. New unmapped slots return `material:null`. The importer creates no materials or textures from FBX. Replacement carries over assignments by slot name unless the request explicitly overrides them.
+
+Read the ordered `material_slots` array of `{index,name,material}` on each entry in `meshes`. Each entry includes `package`, `revision`, `bounds_cm` (min, max and size in XYZ order), LOD 0 `triangles`, `vertices`, `uv_channels`, total `lods` and `collision` (convex hulls, total simple shapes and complex-as-simple flag). The same measurements are available on `blueprint_asset_inspect`. Import diagnostics appear in `warnings` and `errors` for the file.
+
+To edit a saved mesh, use `blueprint_asset_apply` with the inspected revision and this operation. Use a zero-based integer instead of a name to select by index.
+
+```json
+{"op":"set_material_slot","slot":"M_CannonballChain","material":"/Game/Polynesien/Item/Cannonballs/Material/MI_CannonballChain"}
+```
+
+#### Textures
+
+Call `blueprint_import_texture` with a full destination **package**.
+
+```json
+{
+  "action": "import_texture",
+  "source": "F:/pp-blender-agentic/KAN-175/SM_CannonballChain/r01/T_CannonballChain_ORM.png",
+  "asset": "/Game/Polynesien/Item/Cannonballs/Material/T_CannonballChain_ORM",
+  "kind": "masks",
+  "dry_run": true
+}
+```
+
+| kind | sRGB | Compression | Usage |
+|---|---|---|---|
+| `color` | on | Default | Base color with optional alpha |
+| `normal` | off | Normalmap | DirectX by default. Set `flip_green:true` for the opposite convention. |
+| `masks` | off | Masks | Packed occlusion, roughness and metallic |
+
+Texture results include `package`, `revision`, `resolution` as [width, height], `srgb`, `compression`, `flip_green` and `has_alpha`.
+
+#### Replacements and recovery
+
+A new asset has a null preview revision. Existing assets require `replace:true` and the current `expected_revision` from inspection, including during preview. When importing several meshes use `expected_revisions` keyed by full package path for all existing outputs. A replacement keeps the same package and object path. Check `backups` for the original files.
+
+All packages from one file are staged before publication. A failed publication rolls back already published packages and lists any failed recoveries in `rollback_failures`. Each rename requires the staging and destination directories to be on the same volume. A process crash or storage failure can interrupt recovery. Check files against backups before retrying.
+
+#### Integration test
+
+Run `python tests/integration_imports.py --engine <UE-root> --project <disposable.uproject>` with the plugin enabled and KAN-175 r01 available. For alpha, folder rejection, axis, UCX and rollback checks, add `--fixtures`. In that disposable project, allowlist both the delivery directory and the absolute path of its `Fixtures` folder. Place `Multi.fbx` there with two 20 cm cubes named `PositiveX` and `NegativeX` centred at X = 100 and -200 cm respectively and one matching UCX hull per cube.
 
 ### User-defined enums and structs
 
