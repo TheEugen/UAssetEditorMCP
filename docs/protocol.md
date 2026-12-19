@@ -1,4 +1,23 @@
-# UAsset Agent JSON protocol, version 34
+# UAsset Agent JSON protocol, version 35
+
+### Working with Unreal Editor open on Win64
+
+Use the protocol 35 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
+
+```ini
+[UAssetAgent]
+LiveEditor=True
+```
+
+Enable this only in a trusted local workspace. The editor accepts requests from processes with write access to its `Saved/UAssetAgent/Live` directory. It opens no network port. The client discovers the editor on each request. When the editor is closed, the usual commandlet workflow applies.
+
+1. Use `blueprint_inspect` or `blueprint_components` on a saved Blueprint. A live response includes `live_editor:true` and `editor_dirty`. The snapshot comes from editor memory. The revision is still the SHA-1 of the saved file. Save or revert unsaved changes in Unreal before editing.
+2. Preview `blueprint_apply` with that `expected_revision` and `dry_run:true`, or preview a new Blueprint with `blueprint_create`. Previews and edits compile in a separate commandlet using saved dependencies. A preview never publishes a package.
+3. Repeat with `dry_run:false` to save. The commandlet stages a single package under `Saved/UAssetAgent/Runs`. The original editor checks the target again on its game thread, backs up an existing asset, publishes the staged file and refreshes the Asset Registry. Loaded packages are reloaded. Check `saved`, `revision`, `backup` and `editor_reloaded`. A reload can reset selection or reopen asset tabs. Use the backup for recovery instead of relying on editor Undo.
+
+Live operations refuse play, simulation, active transactions and saves. A dirty target, revision conflict or editor restart blocks publication. If the editor times out after accepting work, or reports a reload error with `saved:true`, inspect before retrying. Other queries still read saved files. Control Rig edits and all writes outside Blueprint create/apply still require a closed editor, including imports and asset maintenance.
+
+For integration testing, start a disposable editor with the flag above and run `python tests/integration_live.py --engine <UE-root> --project <disposable.uproject>`. The test creates a uniquely named Blueprint under `/Game/__UAssetAgentTests`.
 
 ### Import FBX meshes and PNG textures on Win64
 
@@ -217,7 +236,7 @@ In an animation pose graph, add the node with one or more branch-filter layers. 
 Targets Unreal Engine 5.4.4 normal class, Animation, Widget, Interface, Macro Library, Function Library and Lyra experience Blueprints. The plugin loads the actual
 asset, edits Unreal's graph objects, compiles, and saves through `SavePackage`.
 Use package paths such as `/Game/Characters/BP_Player`, never filesystem paths
-or `.uasset` extensions. Close this project's editor for mutations, including dry runs. Read-only queries work with it open and report `may_not_see_unsaved_editor_changes: true` because the commandlet reads the saved packages.
+or `.uasset` extensions. Outside the live Blueprint workflow, close this project's editor for mutations, including dry runs. Disk queries work with it open and report `may_not_see_unsaved_editor_changes: true` because the commandlet reads the saved packages.
 
 ## Workflow
 
@@ -366,7 +385,7 @@ For functions on a Blueprint class use its generated class object path, e.g.
 `expected_revision` compares the SHA-1 of the saved `.uasset`. It is required by
 the MCP `blueprint_apply` tool and recommended for CLI requests. The commandlet
 also checks that the original file did not change during the edit. These checks
-do not lock out an independently running editor; keep it closed.
+do not lock out an independently running editor. Enable LiveEditor for supported Blueprint actions or keep the editor closed.
 
 ```json
 {

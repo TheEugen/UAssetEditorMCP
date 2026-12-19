@@ -288,18 +288,72 @@ def editor_processes():
     return result
 
 
-def require_editor_closed(project):
+def project_editors(project):
     try:
         processes = editor_processes()
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         raise AgentError("Cannot verify whether Unreal Editor is closed: " + str(exc)) from exc
+    matches = []
     for pid, command in processes:
         normalized = command.replace("\\", "/").casefold()
         # Bare project names are accepted by Unreal, too. Missing/ambiguous command
         # lines cannot establish that the process belongs to a different project.
         if (not normalized or project.name.casefold() in normalized or
                 ".uproject" not in normalized):
-            raise AgentError(f"Close Unreal Editor for this project before running edits (PID {pid})")
+            matches.append(pid)
+    return matches
+
+
+def require_editor_closed(project):
+    matches = project_editors(project)
+    if matches:
+        raise AgentError(f"Close Unreal Editor for this operation (PID {matches[0]}). "
+                         "For live Blueprint edits enable LiveEditor in the project.")
+
+
+def live_inbox(project, saved):
+    root = saved / "Live"
+    if not root.is_dir():
+        return None
+    matches = project_editors(project)
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise AgentError("Multiple or ambiguous Unreal Editor sessions. Cannot select a live editor.")
+    marker = root / f"{matches[0]}.session"
+    if not marker.is_file():
+        return None
+    session = marker.read_text(encoding="utf-8-sig")
+    if len(session) != 32 or any(c not in "0123456789abcdef" for c in session) or not (root / session).is_dir():
+        raise AgentError("Invalid live editor session. Restart the editor.")
+    return root / session
+
+
+def live_exchange(inbox, fields, timeout):
+    token = uuid.uuid4().hex
+    pending = inbox / "pending.json"
+    result = inbox / (token + ".json")
+    temp = inbox / (token + ".tmp")
+    if pending.exists() or (inbox / "claimed.json").exists():
+        raise AgentError("Editor is still handling a live request. Inspect before retrying.")
+    payload = dict(fields, id=token, expires=time.time() + timeout)
+    temp.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    temp.rename(pending)
+    deadline = time.monotonic() + timeout
+    while not result.is_file():
+        if time.monotonic() >= deadline:
+            try:
+                pending.unlink()
+            except FileNotFoundError:
+                raise AgentError("Editor claimed the request but timed out. Save state unknown. Inspect before retrying.")
+            raise AgentError("Editor did not accept the request before timeout. No changes made.")
+        time.sleep(.05)
+    response = read_json(result.read_text(encoding="utf-8-sig"))
+    result.unlink()
+    if (not isinstance(response, dict) or type(response.get("ok")) is not bool
+            or not response.get("live_editor") or response.get("protocol_version") != 35):
+        raise AgentError("Unexpected editor response. Inspect before retrying.")
+    return response
 
 
 def find_editor(engine):
@@ -341,46 +395,78 @@ class Client:
     def execute(self, request):
         validate_request(request)
         with project_lock(self.saved / "project.lock", self.lock_timeout):
-            disk_query = request["action"] in DISK_QUERIES
-            if not disk_query:
+            action = request["action"]
+            if action in {"inspect", "components", "apply", "create"}:
+                inbox = live_inbox(self.project, self.saved)
+                if inbox:
+                    return self._live(request, inbox)
+            if action not in DISK_QUERIES:
                 require_editor_closed(self.project)
-            run_dir = self.saved / "Runs" / uuid.uuid4().hex
-            run_dir.mkdir(parents=True)
-            request_path = run_dir / "request.json"
-            response_path = run_dir / "response.json"
-            log_path = run_dir / "unreal.log"
-            request_path.write_text(json.dumps(request, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-            command = [str(self.editor), str(self.project), "-run=UAssetAgent",
-                       f"-Request={request_path}", f"-Response={response_path}",
-                       "-unattended", "-nop4", "-NullRHI", "-nosound", "-nosplash",
-                       "-UTF8Output", f"-abslog={log_path}"]
-            try:
-                with (run_dir / "process.log").open("wb") as output:
-                    result = subprocess.run(command, cwd=self.project.parent, stdout=output,
-                                            stderr=subprocess.STDOUT, timeout=self.timeout,
-                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-            except subprocess.TimeoutExpired as exc:
-                raise AgentError(f"Unreal timed out. Inspect the asset and logs before retrying; save state is unknown. Logs: {run_dir}") from exc
-            except OSError as exc:
-                raise AgentError(f"Cannot launch Unreal: {exc}. Logs: {run_dir}") from exc
-            if not response_path.is_file():
-                raise AgentError(f"Unreal exited with code {result.returncode} without a response. Build/enable UAssetAgent and inspect {run_dir}")
-            try:
-                response = read_json(response_path.read_text(encoding="utf-8-sig"))
-            except (ValueError, UnicodeError) as exc:
-                raise AgentError(f"Invalid commandlet response. Logs: {run_dir}") from exc
-            if not isinstance(response, dict) or not isinstance(response.get("ok"), bool):
-                raise AgentError(f"Malformed commandlet response. Logs: {run_dir}")
-            response["logs"] = str(run_dir)
-            response["process_exit_code"] = result.returncode
-            if disk_query:
-                response["may_not_see_unsaved_editor_changes"] = True
-            if result.returncode != 0 and response["ok"]:
-                response.update(ok=False, error=f"Unreal exited with code {result.returncode} after writing a response; inspect saved state before retrying")
-            if request["action"] == "diff" and response["ok"]:
-                response["changes"] = compare_blueprints(response.pop("a"), response.pop("b"), request.get("normalize_paths", {}))
-                response["identical"] = not response["changes"]
+            return self._commandlet(request)
+
+    def _live(self, request, inbox):
+        action = request["action"]
+        if action in {"inspect", "components"}:
+            return live_exchange(inbox, request, self.timeout)
+        target = dict(action=action, asset=request["asset"])
+        if action == "apply":
+            if "expected_revision" not in request:
+                raise AgentError("Live edits require expected_revision from inspection")
+            target["expected_revision"] = request["expected_revision"]
+        ready = live_exchange(inbox, target, self.timeout)
+        if not ready["ok"]:
+            return ready
+        response = self._commandlet(dict(request, action="stage_" + action))
+        response["live_editor"] = True
+        if not response["ok"] or response.get("dry_run"):
             return response
+        if response.get("saved") or not response.get("staged_revision"):
+            raise AgentError("Unexpected staging response. Inspect before retrying.")
+        if live_inbox(self.project, self.saved) != inbox:
+            raise AgentError("Editor session changed. Staged Blueprint was not published.")
+        target.update(stage=Path(response["logs"]).name, staged_revision=response.pop("staged_revision"))
+        response.update(live_exchange(inbox, target, self.timeout))
+        return response
+
+    def _commandlet(self, request):
+        disk_query = request["action"] in DISK_QUERIES
+        run_dir = self.saved / "Runs" / uuid.uuid4().hex
+        run_dir.mkdir(parents=True)
+        request_path = run_dir / "request.json"
+        response_path = run_dir / "response.json"
+        log_path = run_dir / "unreal.log"
+        request_path.write_text(json.dumps(request, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        command = [str(self.editor), str(self.project), "-run=UAssetAgent",
+                   f"-Request={request_path}", f"-Response={response_path}",
+                   "-unattended", "-nop4", "-NullRHI", "-nosound", "-nosplash",
+                   "-UTF8Output", f"-abslog={log_path}"]
+        try:
+            with (run_dir / "process.log").open("wb") as output:
+                result = subprocess.run(command, cwd=self.project.parent, stdout=output,
+                                        stderr=subprocess.STDOUT, timeout=self.timeout,
+                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        except subprocess.TimeoutExpired as exc:
+            raise AgentError(f"Unreal timed out. Inspect the asset and logs before retrying; save state is unknown. Logs: {run_dir}") from exc
+        except OSError as exc:
+            raise AgentError(f"Cannot launch Unreal: {exc}. Logs: {run_dir}") from exc
+        if not response_path.is_file():
+            raise AgentError(f"Unreal exited with code {result.returncode} without a response. Build/enable UAssetAgent and inspect {run_dir}")
+        try:
+            response = read_json(response_path.read_text(encoding="utf-8-sig"))
+        except (ValueError, UnicodeError) as exc:
+            raise AgentError(f"Invalid commandlet response. Logs: {run_dir}") from exc
+        if not isinstance(response, dict) or not isinstance(response.get("ok"), bool):
+            raise AgentError(f"Malformed commandlet response. Logs: {run_dir}")
+        response["logs"] = str(run_dir)
+        response["process_exit_code"] = result.returncode
+        if disk_query:
+            response["may_not_see_unsaved_editor_changes"] = True
+        if result.returncode != 0 and response["ok"]:
+            response.update(ok=False, error=f"Unreal exited with code {result.returncode} after writing a response; inspect saved state before retrying")
+        if request["action"] == "diff" and response["ok"]:
+            response["changes"] = compare_blueprints(response.pop("a"), response.pop("b"), request.get("normalize_paths", {}))
+            response["identical"] = not response["changes"]
+        return response
 
 
 def install_plugin(project, source=ROOT, update=False):
@@ -527,7 +613,7 @@ def tool_definitions():
         ("blueprint_inspect", "Inspect K2, Gameplay Ability, Editor Utility, Control Rig, Animation, Widget, Interface, Macro Library, Function Library or Lyra experience and item-definition Blueprints: graphs, pose links, animation bindings, widget trees, class defaults, owned subobjects and revision. summary omits nodes and pins; graph selects one graph.", {"asset": asset}, ["asset"]),
         ("blueprint_functions", "Discover callable functions and parameter types on a class, e.g. /Script/Engine.KismetSystemLibrary.",
          {"class": {"type": "string"}, "search": {"type": "string"}}, ["class"]),
-        ("blueprint_apply", "Edit and compile a Blueprint, including Gameplay Ability and Editor Utility subclasses. Control Rig uses the rig operations described by blueprint_protocol. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra item defaults and inventory fragments with set_fragment_property. Edit experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Editor must be closed.",
+        ("blueprint_apply", "Edit and compile a Blueprint, including Gameplay Ability and Editor Utility subclasses. Control Rig uses the rig operations described by blueprint_protocol. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra item defaults and inventory fragments with set_fragment_property. Edit experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Enable LiveEditor on Win64 or close the project editor.",
          {"asset": asset, "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "dry_run": {"type": "boolean"}}, ["asset", "operations", "expected_revision"]),
         ("blueprint_create", "Create a normal, animation, widget, interface, macro library or function library Blueprint with operations, compile and save. Function libraries default to the BlueprintFunctionLibrary parent. Animation requires skeleton or template:true and an AnimInstance parent; widget requires a UserWidget parent. Never overwrites assets.",
@@ -573,7 +659,7 @@ def dispatch_rpc(message, client):
         protocol = requested if requested in {"2024-11-05", "2025-03-26", "2025-06-18"} else "2024-11-05"
         result = {"protocolVersion": protocol, "capabilities": {"tools": {}},
                   "serverInfo": {"name": "uasset-agent", "version": VERSION},
-                  "instructions": "UE 5.4 Blueprint editor. Read blueprint_protocol, inspect, dry-run, then apply with expected_revision. Close the project editor first."}
+                  "instructions": "UE 5.4 Blueprint editor. Read blueprint_protocol, inspect, dry-run, then apply with expected_revision. LiveEditor supports Blueprint inspection, components, creation and edits. Close the editor for other writes."}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

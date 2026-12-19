@@ -62,11 +62,20 @@ For Epic Launcher UE 5.4.4 on Windows, download the prebuilt plugin and MCP serv
 
 Project content plugins use their Unreal mount names. For example, list Blueprints with `blueprint_list` and `path: "/ShooterCore/Experiences"`, then use a returned `/ShooterCore/...` package with `blueprint_inspect` and `blueprint_apply`. Enabled Game Feature plugins are mounted automatically.
 
+### Use an open editor on Win64
+
+With protocol 35, start Unreal Editor with `-UAssetAgentLive` or set
+`LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini`
+and restart Unreal. The same MCP calls now inspect Blueprint graphs and components
+in memory and can create or apply edits while the editor stays open. Use a single
+editor in a trusted local workspace. Save unsaved work on the target before editing.
+See [live editor behavior and limitations](docs/protocol.md#working-with-unreal-editor-open-on-win64).
+
 ### Building from source
 
 Requires UE **5.4**, Python **3.9+**, and Unreal's C++ toolchain (on Windows,
 Visual Studio 2022 with the Unreal/C++ workload and Windows SDK). No pip packages.
-Close the target project's Unreal Editor before installing or editing assets. Read-only queries can run while it is open.
+Close the target project's Unreal Editor before installation. Read-only queries can run while it is open.
 
 From this repository in PowerShell:
 
@@ -162,8 +171,9 @@ global options before the subcommand.
 
 For existing assets, use `inspect`'s revision as `expected_revision` in your edit
 request. Read [docs/protocol.md](docs/protocol.md) for examples and the operation
-reference. A client serializes requests per project. Close the editor throughout mutation batches, including previews. Each request starts Unreal; batching edits avoids
-repeated startup costs. This version does not edit live inside an open editor.
+reference. A client serializes requests per project. Live Blueprint previews and
+edits still launch a commandlet to isolate compilation. Batch operations to reduce
+startup costs. Close the editor for other mutations, including their previews.
 
 ## Connect an MCP-capable agent
 

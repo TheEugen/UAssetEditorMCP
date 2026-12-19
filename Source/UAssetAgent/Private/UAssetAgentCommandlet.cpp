@@ -131,6 +131,10 @@
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshResources.h"
+#include "Editor.h"
+#include "PackageTools.h"
+#include "Containers/Ticker.h"
+#include "Misc/CommandLine.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ConfigCacheIni.h"
 #if PLATFORM_WINDOWS
@@ -1676,12 +1680,19 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
     return Result;
 }
 
-static void Execute(const FJson& Request, const FJson& Response)
+static constexpr int32 ProtocolVersion = 35;
+
+static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString())
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 34);
+    Response->SetNumberField(TEXT("protocol_version"), ProtocolVersion);
     Response->SetBoolField(TEXT("saved"), false);
-    MountProjectContentPlugins();
+    if (IsRunningCommandlet()) { MountProjectContentPlugins(); }
+    if (!StageDirectory.IsEmpty())
+    {
+        Require(Action == TEXT("stage_apply") || Action == TEXT("stage_create"), TEXT("Expected a staged Blueprint action"));
+        Action.RightChopInline(6);
+    }
     if (Action == TEXT("import_static_mesh") || Action == TEXT("import_texture"))
     { ImportAction(Action, Request, Response); return; }
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
@@ -1871,7 +1882,11 @@ static void Execute(const FJson& Request, const FJson& Response)
     Require(BP->GetOutermost()->GetName() == Package,
         TEXT("Asset path resolves to another package through a redirector; use the destination Blueprint package path"));
     if (IsControlRigBlueprint(BP))
-    { ControlRigAction(Action, BP, Request, Response); return; }
+    {
+        Require(StageDirectory.IsEmpty(), TEXT("Control Rig edits require a closed editor"));
+        ControlRigAction(Action, BP, Request, Response);
+        return;
+    }
     const bool Library = BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GetClass() == UBlueprint::StaticClass();
     const FString KindOfBlueprint = BlueprintKind(BP);
     const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");
@@ -2014,6 +2029,21 @@ static void Execute(const FJson& Request, const FJson& Response)
     if (!Before.IsEmpty()) { Require(Revision(Filename) == Before, TEXT("Asset changed during the request; nothing saved")); }
     else { Require(!IFileManager::Get().FileExists(*Filename), TEXT("Asset appeared during the request; nothing saved")); }
     Require(!IFileManager::Get().IsReadOnly(*Filename), TEXT("Asset is read-only; check it out from source control first"));
+    if (!StageDirectory.IsEmpty())
+    {
+        // The editor alone can publish a live request. Never write into Content here.
+        Require(IFileManager::Get().MakeDirectory(*StageDirectory, true), TEXT("Cannot create staging directory"));
+        const FString Staged = StageDirectory / FPaths::GetCleanFilename(Filename);
+        FSavePackageArgs Save;
+        Save.TopLevelFlags = RF_Public | RF_Standalone;
+        Save.SaveFlags = SAVE_NoError;
+        Require(UPackage::SavePackage(BP->GetOutermost(), BP, *Staged, Save), TEXT("Could not stage Blueprint"));
+        TArray<FString> Parts;
+        IFileManager::Get().FindFiles(Parts, *FPaths::ChangeExtension(Staged, TEXT("*")), true, false);
+        Require(Parts.Num() == 1, TEXT("Staged Blueprint requires multiple files"));
+        Response->SetStringField(TEXT("staged_revision"), Revision(Staged));
+        return;
+    }
     if (!Before.IsEmpty())
     {
         FString BackupDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UAssetAgent/Backups"), FGuid::NewGuid().ToString(EGuidFormats::Digits));
@@ -2031,6 +2061,7 @@ static void Execute(const FJson& Request, const FJson& Response)
     Response->SetBoolField(TEXT("saved"), true);
     Response->SetStringField(TEXT("revision"), Revision(Filename));
 }
+#include "UAssetAgentLive.inl"
 } // namespace UAssetAgent
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -2074,7 +2105,9 @@ int32 UUAssetAgentCommandlet::Main(const FString& Params)
         Require(FFileHelper::LoadFileToString(Text, *RequestFile), TEXT("Cannot read request file"));
         FJson Request;
         Require(FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Request) && Request.IsValid(), TEXT("Request must be a JSON object"));
-        Execute(Request, Response);
+        const FString Action = String(Request, TEXT("action"));
+        const bool Staging = Action == TEXT("stage_apply") || Action == TEXT("stage_create");
+        Execute(Request, Response, Staging ? FPaths::GetPath(RequestFile) / TEXT("Staged") : FString());
         Response->SetBoolField(TEXT("ok"), true);
     }
     catch (const FFailure& Failure)

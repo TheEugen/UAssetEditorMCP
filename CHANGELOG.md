@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased — protocol 34
+## Unreleased — protocol 35
+
+- Opt in to live Blueprint and component inspection, creation and editing on Win64.
+  The editor rejects dirty targets and stale revisions, publishes only successfully
+  staged packages and reloads loaded Blueprints. Previews run in isolation.
+
+## Protocol 34
 
 - Import authored FBX LodGroups by group name with `lods: "from_file"` and
   optional `lod_screen_sizes`. Import and inspection report triangle counts
