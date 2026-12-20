@@ -433,6 +433,13 @@ static void ReplaceReferencesAction(const FJson& Request, const FJson& Response)
     }
     Response->SetObjectField(TEXT("backups"), Backups);
     Verify();
+    if (!WorkerStage.IsEmpty())
+    {
+        for (const auto& Target : Targets)
+        { StageWrite(Response, Target.Name, Target.File, String(Revisions, *Target.Name), FString(),
+            Target.Package, Target.Asset, Target.External ? RF_NoFlags : RF_Standalone); }
+        return;
+    }
     TArray<FString> Saved;
     for (int32 Index = 0; Index < Targets.Num(); ++Index)
     {

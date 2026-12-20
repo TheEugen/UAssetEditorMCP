@@ -187,6 +187,12 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
     }
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;
+    if (!WorkerStage.IsEmpty())
+    {
+        Response->SetStringField(TEXT("revision"), StageWrite(Response, Package, Filename, Before, FString(),
+            Asset->GetOutermost(), Asset));
+        return;
+    }
     Response->SetBoolField(TEXT("save_attempted"), true);
     Require(UPackage::SavePackage(Asset->GetOutermost(), Asset, *Filename, Save), TEXT("Could not save asset"));
     Response->SetBoolField(TEXT("saved"), true);

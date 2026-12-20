@@ -16,10 +16,17 @@ import sys
 import time
 import uuid
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
-DISK_QUERIES = frozenset({"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
+MOTION_READ = {"animation_inspect_skeleton", "animation_inspect_controls", "animation_preview",
+               "animation_validate", "animation_capture_frames", "sequence_inspect"}
+MOTION_WRITE = {"animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
+                "sequence_create", "sequence_apply"}
+LIVE_BATCH = MOTION_WRITE | {"asset_apply", "asset_create", "material_apply", "level_apply", "delete_asset",
+                             "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
+                             "import_static_mesh", "import_texture"}
+DISK_QUERIES = frozenset(MOTION_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
                           "find_path", "diff", "asset_inspect", "material_inspect", "level_inspect", "compile"})
 
 
@@ -106,8 +113,21 @@ def validate_request(request):
     action = request.get("action")
     if "repair" in request and (action != "apply" or not isinstance(request["repair"], bool)):
         raise AgentError("repair must be a boolean on apply")
-    if not isinstance(action, str) or action not in IMPORT_ACTIONS | {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
+    if not isinstance(action, str) or action not in IMPORT_ACTIONS | MOTION_READ | MOTION_WRITE | {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
         raise AgentError("Unknown action; read blueprint_protocol for supported actions")
+    if action in {"sequence_apply", "sequence_create"}:
+        operations = request.get("operations")
+        if not isinstance(operations, list) or len(operations) > 1000 or any(
+                not isinstance(op, dict) or not isinstance(op.get("op"), str) for op in operations):
+            raise AgentError("Supply at most 1000 sequence operations")
+        if any(op["op"] == "bind_actor" for op in operations) and not request.get("level"):
+            raise AgentError("Supply the saved level for bind_actor")
+    if action in MOTION_WRITE and not is_project_package_path(request.get("asset")):
+        raise AgentError("Motion writes require a project asset path")
+    if action in MOTION_READ and not isinstance(request.get("asset"), str):
+        raise AgentError("Motion queries require an asset path")
+    if action in {"sequence_apply", "animation_set_bone_keys"} and "expected_revision" not in request:
+        raise AgentError("Inspect first for expected_revision")
     if action in IMPORT_ACTIONS:
         validate_import(request)
     if action == "diff":
@@ -308,7 +328,7 @@ def require_editor_closed(project):
     matches = project_editors(project)
     if matches:
         raise AgentError(f"Close Unreal Editor for this operation (PID {matches[0]}). "
-                         "For live Blueprint edits enable LiveEditor in the project.")
+                         "For live edits enable LiveEditor in the project.")
 
 
 def live_inbox(project, saved):
@@ -351,7 +371,7 @@ def live_exchange(inbox, fields, timeout):
     response = read_json(result.read_text(encoding="utf-8-sig"))
     result.unlink()
     if (not isinstance(response, dict) or type(response.get("ok")) is not bool
-            or not response.get("live_editor") or response.get("protocol_version") != 35):
+            or not response.get("live_editor") or response.get("protocol_version") != 36):
         raise AgentError("Unexpected editor response. Inspect before retrying.")
     return response
 
@@ -396,7 +416,7 @@ class Client:
         validate_request(request)
         with project_lock(self.saved / "project.lock", self.lock_timeout):
             action = request["action"]
-            if action in {"inspect", "components", "apply", "create"}:
+            if action in LIVE_BATCH | {"inspect", "components", "apply", "create"}:
                 inbox = live_inbox(self.project, self.saved)
                 if inbox:
                     return self._live(request, inbox)
@@ -408,6 +428,34 @@ class Client:
         action = request["action"]
         if action in {"inspect", "components"}:
             return live_exchange(inbox, request, self.timeout)
+        if action in LIVE_BATCH:
+            ready = live_exchange(inbox, {"action": "live_check"}, self.timeout)
+            if not ready["ok"]:
+                return ready
+            response = self._commandlet(dict(request, action="stage_" + action))
+            response["live_editor"] = True
+            if not response["ok"] or response.get("dry_run"):
+                return response
+            if response.get("saved") or response.get("protocol_version") != 36:
+                raise AgentError("Unexpected live worker response. Inspect before retrying.")
+            if not response.get("staged"):
+                if action in {"replace_references", "fixup_redirectors", "level_apply"}:
+                    return response
+                raise AgentError("Worker produced no live publication plan")
+            if live_inbox(self.project, self.saved) != inbox:
+                raise AgentError("Editor session changed. Nothing published.")
+            publication = live_exchange(inbox, dict(action="live_publish", stage=Path(response["logs"]).name), self.timeout)
+            if not publication.get("saved"):
+                response.pop("revision", None)
+                response.pop("deleted_redirectors", None)
+                for mesh in response.get("meshes", []):
+                    mesh.pop("revision", None)
+            if publication.get("saved") and action in {"replace_references", "move_asset"}:
+                response["changed_packages"] = list(response["staged"])
+            if publication.get("saved") and action == "fixup_redirectors":
+                response["saved_assets"] = [name for name, change in response["staged"].items() if change["after"]]
+            response.update(publication)
+            return response
         target = dict(action=action, asset=request["asset"])
         if action == "apply":
             if "expected_revision" not in request:
@@ -440,16 +488,29 @@ class Client:
                    f"-Request={request_path}", f"-Response={response_path}",
                    "-unattended", "-nop4", "-NullRHI", "-nosound", "-nosplash",
                    "-UTF8Output", f"-abslog={log_path}"]
+        action = request["action"].removeprefix("stage_")
+        mesh_capture = action == "animation_capture_frames" and request.get("mesh")
+        rig_keys = action in {"sequence_create", "sequence_apply"} and any(
+            isinstance(op, dict) and op.get("op") == "control_keys" for op in request.get("operations", []))
+        bind_level = action in {"sequence_create", "sequence_apply"} and request.get("level")
+        if rig_keys or bind_level or action == "animation_bake_control_rig":
+            command[2:5] = [f"-UAssetMotionWorker={run_dir.name}", "-RenderOffscreen",
+                            "-NoCompile", "-NoCompileEditor", "-NoLiveCoding", "-NoHotReloadFromIDE",
+                            "-NoEditorAnalytics", "-NoAssetRegistryCache"]
         try:
             with (run_dir / "process.log").open("wb") as output:
                 result = subprocess.run(command, cwd=self.project.parent, stdout=output,
                                         stderr=subprocess.STDOUT, timeout=self.timeout,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except subprocess.TimeoutExpired as exc:
+            if mesh_capture:
+                raise AgentError(f"Mesh rendering timed out. Omit mesh for skeletal capture. Logs: {run_dir}") from exc
             raise AgentError(f"Unreal timed out. Inspect the asset and logs before retrying; save state is unknown. Logs: {run_dir}") from exc
         except OSError as exc:
             raise AgentError(f"Cannot launch Unreal: {exc}. Logs: {run_dir}") from exc
         if not response_path.is_file():
+            if mesh_capture:
+                raise AgentError(f"Mesh rendering unavailable. Omit mesh for skeletal capture. Inspect {run_dir}")
             raise AgentError(f"Unreal exited with code {result.returncode} without a response. Build/enable UAssetAgent and inspect {run_dir}")
         try:
             response = read_json(response_path.read_text(encoding="utf-8-sig"))
@@ -622,6 +683,33 @@ def tool_definitions():
           "skeleton": {"type": "string"}, "template": {"type": "boolean", "default": False},
           "dry_run": {"type": "boolean"}}, ["asset", "operations"]),
         ("blueprint_protocol", "Read the complete operation format, node types, pin references and examples before constructing an edit batch.", {}, [])]
+    integer = {"type": "integer", "minimum": 0}
+    names = {"type": "array", "items": {"type": "string"}}
+    frames = {"type": "array", "items": integer, "minItems": 1, "maxItems": 120}
+    objects = {"type": "array", "items": {"type": "object"}}
+    write = {"asset": asset, "dry_run": {"type": "boolean", "default": True}}
+    update = dict(write, expected_revision={"type": "string", "pattern": "^[0-9a-f]{40}$"})
+    sample = dict(asset=asset, frames=frames, bones=names)
+    specs.extend([
+        ("animation_inspect_skeleton", "Read bone hierarchy and reference transforms of a skeleton, mesh or clip.", {"asset": asset}, ["asset"]),
+        ("animation_inspect_controls", "List Control Rig control names and types.", {"asset": asset}, ["asset"]),
+        ("animation_create_sequence", "Author a skeletal clip from sparse local bone tracks. Read blueprint_protocol for keys.",
+         dict(write, skeleton=asset, fps=integer, duration={"type": "number"}, tracks=objects), ["asset", "skeleton", "fps", "duration", "tracks"]),
+        ("animation_set_bone_keys", "Replace named bone tracks while preserving other tracks.",
+         dict(update, tracks=objects), ["asset", "expected_revision", "tracks"]),
+        ("animation_preview", "Scrub the saved animation at display frames and read local and component-space transforms.", sample, ["asset", "frames"]),
+        ("animation_validate", "Report invalid tracks, timing, root displacement and planted foot drift over a frame interval.",
+         dict(sample, feet=names, start=integer, end=integer), ["asset"]),
+        ("animation_capture_frames", "Render diagnostic PNGs of the CPU-skinned mesh or a projected skeleton. Returns absolute paths.",
+         dict(asset=asset, frames=frames, mesh=asset, view={"type": "string", "enum": ["front", "side", "top"]}), ["asset", "frames"]),
+        ("animation_bake_control_rig", "Evaluate a Sequencer rig binding and bake its poses into a new clip.",
+         dict(write, sequence=asset, binding={"type": "string"}, skeleton=asset, level=asset), ["asset", "sequence", "binding", "skeleton"]),
+        ("sequence_create", "Create a Level Sequence with display rate, exclusive end, bindings, cuts and keyed tracks.",
+         dict(write, fps=integer, start=integer, end=integer, operations=objects, level=asset), ["asset", "fps", "end", "operations"]),
+        ("sequence_apply", "Edit timing, bindings, transform keys, clips, Control Rig keys and camera cuts.",
+         dict(update, fps=integer, start=integer, end=integer, operations=objects, level=asset), ["asset", "expected_revision", "operations"]),
+        ("sequence_inspect", "Read sequence bindings, section ranges, keys and active camera at frames.",
+         dict(asset=asset, frames=frames), ["asset"])])
     for name, description, properties, required in specs:
         if name in {"blueprint_inspect", "blueprint_apply", "blueprint_create"}:
             properties.update(response_options)
@@ -659,7 +747,7 @@ def dispatch_rpc(message, client):
         protocol = requested if requested in {"2024-11-05", "2025-03-26", "2025-06-18"} else "2024-11-05"
         result = {"protocolVersion": protocol, "capabilities": {"tools": {}},
                   "serverInfo": {"name": "uasset-agent", "version": VERSION},
-                  "instructions": "UE 5.4 Blueprint editor. Read blueprint_protocol, inspect, dry-run, then apply with expected_revision. LiveEditor supports Blueprint inspection, components, creation and edits. Close the editor for other writes."}
+                  "instructions": "UE 5.4 Blueprint editor. Read blueprint_protocol, inspect, dry-run, then apply with expected_revision. On Win64 enable LiveEditor for staged writes. Motion and Sequencer queries use saved assets."}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

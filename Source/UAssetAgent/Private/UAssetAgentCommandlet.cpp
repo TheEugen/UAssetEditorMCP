@@ -1,4 +1,9 @@
 #include "UAssetAgentCommandlet.h"
+#include "IPythonScriptPlugin.h"
+#include "FileHelpers.h"
+#include "Engine/SkeletalMesh.h"
+#include "Rendering/SkeletalMeshModel.h"
+#include "ImageUtils.h"
 #include "IUAssetAgentRig.h"
 #include "Kismet2/EnumEditorUtils.h"
 #include "Kismet2/StructureEditorUtils.h"
@@ -1617,6 +1622,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
     return Result;
 }
 
+#include "UAssetAgentStaging.inl"
 #include "UAssetAgentMaintenance.inl"
 #include "UAssetAgentRig.inl"
 #include "UAssetAgentDiff.inl"
@@ -1680,9 +1686,12 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
     return Result;
 }
 
-static constexpr int32 ProtocolVersion = 35;
+#include "UAssetAgentCapture.inl"
+#include "UAssetAgentMotion.inl"
 
-static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString())
+static constexpr int32 ProtocolVersion = 36;
+
+static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString(), const FString& Directory = FString())
 {
     FString Action = String(Request, TEXT("action"));
     Response->SetNumberField(TEXT("protocol_version"), ProtocolVersion);
@@ -1690,8 +1699,15 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
     if (IsRunningCommandlet()) { MountProjectContentPlugins(); }
     if (!StageDirectory.IsEmpty())
     {
-        Require(Action == TEXT("stage_apply") || Action == TEXT("stage_create"), TEXT("Expected a staged Blueprint action"));
+        WorkerStage = StageDirectory;
         Action.RightChopInline(6);
+        Request->SetStringField(TEXT("action"), Action);
+    }
+    if (Action.StartsWith(TEXT("animation_")) || Action.StartsWith(TEXT("sequence_")))
+    {
+        Require(!Directory.IsEmpty(), TEXT("Motion requires worker isolation"));
+        MotionAction(Request, Response, Directory);
+        return;
     }
     if (Action == TEXT("import_static_mesh") || Action == TEXT("import_texture"))
     { ImportAction(Action, Request, Response); return; }
@@ -1883,7 +1899,6 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         TEXT("Asset path resolves to another package through a redirector; use the destination Blueprint package path"));
     if (IsControlRigBlueprint(BP))
     {
-        Require(StageDirectory.IsEmpty(), TEXT("Control Rig edits require a closed editor"));
         ControlRigAction(Action, BP, Request, Response);
         return;
     }
@@ -2106,8 +2121,15 @@ int32 UUAssetAgentCommandlet::Main(const FString& Params)
         FJson Request;
         Require(FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Request) && Request.IsValid(), TEXT("Request must be a JSON object"));
         const FString Action = String(Request, TEXT("action"));
-        const bool Staging = Action == TEXT("stage_apply") || Action == TEXT("stage_create");
-        Execute(Request, Response, Staging ? FPaths::GetPath(RequestFile) / TEXT("Staged") : FString());
+        const bool Staging = Action.StartsWith(TEXT("stage_"));
+        if (!IsRunningCommandlet())
+        {
+            const FString Operation = Staging ? Action.Mid(6) : Action;
+            Require(Operation == TEXT("sequence_create") || Operation == TEXT("sequence_apply") ||
+                Operation == TEXT("animation_bake_control_rig") || Operation == TEXT("animation_capture_frames"),
+                TEXT("Not an editor worker operation"));
+        }
+        Execute(Request, Response, Staging ? FPaths::GetPath(RequestFile) / TEXT("Staged") : FString(), FPaths::GetPath(RequestFile));
         Response->SetBoolField(TEXT("ok"), true);
     }
     catch (const FFailure& Failure)

@@ -31,7 +31,7 @@ def main():
 
     def request(action, error=None, **fields):
         response = client.execute(dict(action=action, **fields))
-        print(action, response.get("error", "OK"), response["logs"], flush=True)
+        print(action, response.get("error", "OK"), response.get("logs", "editor"), flush=True)
         assert response["protocol_version"] >= 34, response
         if error:
             assert not response["ok"] and not response["saved"] and error in response["error"], response

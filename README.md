@@ -64,10 +64,13 @@ Project content plugins use their Unreal mount names. For example, list Blueprin
 
 ### Use an open editor on Win64
 
-With protocol 35, start Unreal Editor with `-UAssetAgentLive` or set
+With protocol 36, start Unreal Editor with `-UAssetAgentLive` or set
 `LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini`
 and restart Unreal. The same MCP calls now inspect Blueprint graphs and components
-in memory and can create or apply edits while the editor stays open. Use a single
+in memory and can publish imports, level edits, maintenance, Control Rig and
+other asset changes while the editor stays open. Use the [motion tools](docs/protocol.md#animation-and-sequencer)
+to create clips from sparse poses, key rigs, bake animations, edit Sequencer cameras
+and review PNG previews. Use a single
 editor in a trusted local workspace. Save unsaved work on the target before editing.
 See [live editor behavior and limitations](docs/protocol.md#working-with-unreal-editor-open-on-win64).
 
@@ -173,7 +176,7 @@ For existing assets, use `inspect`'s revision as `expected_revision` in your edi
 request. Read [docs/protocol.md](docs/protocol.md) for examples and the operation
 reference. A client serializes requests per project. Live Blueprint previews and
 edits still launch a commandlet to isolate compilation. Batch operations to reduce
-startup costs. Close the editor for other mutations, including their previews.
+startup costs. Enable LiveEditor for writes while Unreal is open.
 
 ## Connect an MCP-capable agent
 
@@ -193,7 +196,7 @@ without overwriting it. Use `--config <path>` to select another config file, or
 merge the example manually. Restart Codex and check `/mcp`, then ask it to read
 `blueprint_protocol`. The config sets a 30-minute Unreal timeout and a longer
 Codex tool timeout for project-wide compile checks. No separate MCP server or
-pip package is needed. Queries read the saved packages. Close Unreal for edits.
+pip package is needed. Most queries read saved packages. Live Blueprint inspection reads editor memory.
 
 Codex configuration fields follow the [official MCP configuration documentation](https://developers.openai.com/codex/mcp/).
 

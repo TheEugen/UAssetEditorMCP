@@ -6,7 +6,7 @@ import sys
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from uasset_agent import AgentError, Client, live_inbox
+from uasset_agent import Client, live_inbox
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
         response = client.execute(dict(action=action, asset=asset, **fields))
         print(action, response.get("error", "OK"), response.get("logs", "editor"), flush=True)
         assert response["live_editor"] and response["ok"] == success, response
-        assert response["protocol_version"] >= 35, response
+        assert response["protocol_version"] >= 36, response
         return response
 
     created = run("create", operations=[], dry_run=False)
@@ -46,12 +46,10 @@ def main():
     assert "LiveScore" in str(after["blueprint"]) and not after["editor_dirty"], after
     assert after["revision"] == changed["revision"] == hashlib.sha1(filename.read_bytes()).hexdigest()
     assert "Revision conflict" in run("apply", False, dry_run=False, **fields)["error"]
-    try:
-        client.execute(dict(action="delete_asset", asset=asset, dry_run=True))
-    except AgentError as error:
-        assert "Close Unreal Editor" in str(error), error
-    else:
-        raise AssertionError("Unsupported editor action was not blocked")
+    preview = run("delete_asset", dry_run=True)
+    assert not preview["saved"] and preview["revision"] == after["revision"]
+    rejected = run("delete_asset", False, dry_run=False, expected_revision="0" * 40)
+    assert not rejected["saved"] and filename.is_file()
     assert live_inbox(client.project, client.saved) == session
     print("Live editor integration passed", asset, flush=True)
 

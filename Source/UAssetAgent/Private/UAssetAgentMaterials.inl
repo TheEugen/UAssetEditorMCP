@@ -200,6 +200,12 @@ static void MaterialInstanceAction(const FJson& Request, const FJson& Response, 
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;
     Save.SaveFlags = SAVE_NoError;
+    if (!WorkerStage.IsEmpty())
+    {
+        Response->SetStringField(TEXT("revision"), StageWrite(Response, Package, Filename, Before, FString(),
+            Instance->GetOutermost(), Instance));
+        return;
+    }
     Response->SetBoolField(TEXT("save_attempted"), true);
     Require(UPackage::SavePackage(Instance->GetOutermost(), Instance, *Filename, Save), TEXT("Could not save the material instance"));
     Response->SetBoolField(TEXT("saved"), true);

@@ -40,8 +40,11 @@ public: UUAssetAgentCommandlet(); virtual int32 Main(const FString& Params) over
             includes.extend(folder.rglob(name))
     includes.extend((engine / "Intermediate/Build/Win64/UnrealEditor/Inc").glob("*/UHT"))
     fbx = engine / "Source/ThirdParty/FBX/2020.2"
+    python_plugin = engine / "Plugins/Experimental/PythonScriptPlugin"
+    includes.extend([python_plugin / "Source/PythonScriptPlugin/Public",
+                     python_plugin / "Intermediate/Build/Win64/UnrealEditor/Inc/PythonScriptPlugin/UHT"])
     includes.append(fbx / "include")
-    options = ["/nologo", "/DFBXSDK_SHARED", "/c" if args.link else "/Zs", "/MD", "/std:c++20", "/EHsc", "/bigobj", "/utf-8", "/permissive-", "/Zc:__cplusplus",
+    options = ["/nologo", "/DFBXSDK_SHARED", "/DPYTHONSCRIPTPLUGIN_API=DLLIMPORT", "/c" if args.link else "/Zs", "/MD", "/std:c++20", "/EHsc", "/bigobj", "/utf-8", "/permissive-", "/Zc:__cplusplus",
                '/FI"' + str(definitions) + '"']
     options.extend('/I"' + str(path) + '"' for path in includes)
     options.append('"' + str(translation) + '"')

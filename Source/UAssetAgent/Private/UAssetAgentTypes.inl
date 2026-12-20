@@ -264,6 +264,15 @@ static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const
     }
     Response->SetArrayField(TEXT("changed_packages"), LevelStrings(Changed));
     if (Preview) { return; }
+    if (!WorkerStage.IsEmpty())
+    {
+        for (const auto& Target : Targets)
+        {
+            const FString After = StageWrite(Response, Target.Name, Target.Filename, Target.Before, Target.Staged);
+            if (Target.Name == Root) { Response->SetStringField(TEXT("revision"), After); }
+        }
+        return;
+    }
     const FString BackupRoot = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("UAssetAgent/Backups") / Guid(FGuid::NewGuid()));
     FJson Backups = MakeShared<FJsonObject>();
     Response->SetObjectField(TEXT("backups"), Backups);

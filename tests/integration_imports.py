@@ -33,7 +33,7 @@ def main():
 
     def request(action, error=None, **fields):
         result = client.execute(dict(action=action, **fields))
-        print(action, result.get("error", "OK"), result["logs"], flush=True)
+        print(action, result.get("error", "OK"), result.get("logs", "editor"), flush=True)
         if error:
             assert not result["ok"] and not result["saved"] and error in result["error"], result
         else:

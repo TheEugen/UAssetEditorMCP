@@ -11,6 +11,7 @@ public class UAssetAgent : ModuleRules
             PublicSystemLibraries.Add("bcrypt.lib");
             PrivateDependencyModuleNames.Add("FBX");
         }
+        PrivateIncludePathModuleNames.Add("PythonScriptPlugin");
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
         PrivateDependencyModuleNames.AddRange(new[] {
             "UnrealEd", "BlueprintGraph", "Kismet", "KismetCompiler", "Json", "AssetRegistry", "Projects", "InputCore",

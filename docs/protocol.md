@@ -1,8 +1,8 @@
-# UAsset Agent JSON protocol, version 35
+# UAsset Agent JSON protocol, version 36
 
 ### Working with Unreal Editor open on Win64
 
-Use the protocol 35 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
+Use the protocol 36 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
 
 ```ini
 [UAssetAgent]
@@ -15,13 +15,98 @@ Enable this only in a trusted local workspace. The editor accepts requests from 
 2. Preview `blueprint_apply` with that `expected_revision` and `dry_run:true`, or preview a new Blueprint with `blueprint_create`. Previews and edits compile in a separate commandlet using saved dependencies. A preview never publishes a package.
 3. Repeat with `dry_run:false` to save. The commandlet stages a single package under `Saved/UAssetAgent/Runs`. The original editor checks the target again on its game thread, backs up an existing asset, publishes the staged file and refreshes the Asset Registry. Loaded packages are reloaded. Check `saved`, `revision`, `backup` and `editor_reloaded`. A reload can reset selection or reopen asset tabs. Use the backup for recovery instead of relying on editor Undo.
 
-Live operations refuse play, simulation, active transactions and saves. A dirty target, revision conflict or editor restart blocks publication. If the editor times out after accepting work, or reports a reload error with `saved:true`, inspect before retrying. Other queries still read saved files. Control Rig edits and all writes outside Blueprint create/apply still require a closed editor, including imports and asset maintenance.
+Live operations refuse play, simulation, active transactions and saves. A dirty target, revision conflict or editor restart blocks publication. If the editor times out after accepting work, or reports a reload error with `saved:true`, inspect before retrying. Other queries still read saved files.
 
-For integration testing, start a disposable editor with the flag above and run `python tests/integration_live.py --engine <UE-root> --project <disposable.uproject>`. The test creates a uniquely named Blueprint under `/Game/__UAssetAgentTests`.
+For integration testing, start a disposable editor with the flag above and run `python tests/integration_live.py --engine <UE-root> --project <disposable.uproject>`. The test creates a uniquely named Blueprint under `/Game/__UAssetAgentTests`. The same arguments work for `tests/integration_motion.py` and `tests/integration_move.py`. Add `--lyra-rig` to the motion test in a disposable Lyra copy with the Manny mesh and rig.
+
+### Live saves across asset types
+
+Use the same tools with a single enabled editor open. This includes Control Rig graph edits, FBX meshes and authored LODs, textures, material instances, data assets, mesh slots, animation sequences, montages, level edits, duplication, moves, reference replacement, redirector fixup and deletion. Inspection outside the live Blueprint tools sees saved files. Save dependencies first if their unsaved state matters.
+
+Preview with `dry_run:true`. Single-asset edits use `expected_revision`. For moves, reference replacements and redirector fixup, pass the complete preview `revisions` as `expected_revisions`. A level's single revision covers the map and its external actors. Live deletion requires a matching revision and no referencers, including when `force:true`. A move can rename an asset by changing the last path segment.
+
+A worker writes only to staging. The original editor checks the session, revisions, dirty packages and known referencers, then verifies backups and publishes on the game thread. The response includes the `staged` plan with before/after hashes and `backups` keyed by package. An empty hash means absent. Failed writes attempt rollback in reverse order. Check `rollback_failures` and restore affected backups with the editor closed if needed. A process crash can interrupt a multi-file save. Reloading a level can reset selection and undo history. If `saved:true` accompanies an error, inspect disk and reopen affected assets before making another edit.
+
+### Animation and Sequencer
+
+Enable Unreal's Python Editor Script Plugin and Sequencer Scripting. Enable Control Rig for rig operations. Install the matching plugin including `Resources/motion.py`. Motion tools use the exact MCP name as the CLI action. Their output is under `result`, with revision and save state at the top level. Writes default to preview. New assets require unused project paths. Inspect a saved asset for its revision before applying changes. Read paths can include engine assets.
+
+#### Bone tracks and diagnostics
+
+1. Call `animation_inspect_skeleton` on a skeleton, skeletal mesh or sequence. Each bone has a zero-based parent index (-1 for root) and local reference transform. Use the exact bone names returned.
+2. Use `animation_create_sequence` with integer fps (1?240) and duration in seconds spanning a whole number of frames. Supply local translation in cm, a unit quaternion in XYZW order and scale. Omitted components use the reference transform at that key. Times are strictly increasing integer display frames. End poses hold outside the supplied keys. Position and scale interpolate linearly. Rotation takes the short quaternion arc.
+
+```json
+{
+  "action": "animation_create_sequence",
+  "asset": "/Game/Motion/A_Step",
+  "skeleton": "/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP_Skeleton",
+  "fps": 30, "duration": 1.5, "dry_run": true,
+  "tracks": [
+    {"bone": "Root", "keys": [
+      {"frame": 0, "translation": [0,0,0]},
+      {"frame": 45, "translation": [45,0,0]}
+    ]},
+    {"bone": "upperarm_r", "keys": [
+      {"frame": 0, "rotation": [0,0,0,1]},
+      {"frame": 12, "rotation": [0,0,-0.6,0.8]},
+      {"frame": 24, "rotation": [0,0,0.8,0.6]},
+      {"frame": 45, "rotation": [0,0,0,1]}
+    ]}
+  ]
+}
+```
+
+3. Save with `dry_run:false`. Use `animation_preview` with `asset`, `frames` and optional `bones` to scrub saved poses in local and component space. For example, 30 fps over 1.5 seconds has samples 0 through 45. Use `animation_set_bone_keys` with `asset`, `expected_revision` and the same `tracks` format to replace only the named tracks.
+4. Call `animation_validate` with optional `feet`, inclusive `start` and `end`, sample `frames` and `bones`. It reports timing, tracks missing from the skeleton, root displacement and each foot's maximum component-space distance in cm from the first pose in the interval. Choose a planted interval. Actor motion outside the clip is excluded.
+5. Call `animation_capture_frames` with `asset`, `frames` (1?120) and `view` (`side`, `front`, `top`). The default draws bones. Supply a compatible skeletal `mesh` for shaded CPU renders of the skinned imported LOD0. All frames share one orthographic framing. These diagnostic PNGs omit materials, morphs, cloth and scene lighting. If imported geometry is missing, omit `mesh`. The absolute paths in `result.images` point into the run directory. Preview and capture do not save project content.
+
+#### Level Sequences and cameras
+
+```json
+{
+  "action": "sequence_create", "asset": "/Game/Motion/LS_Demo",
+  "fps": 30, "start": 0, "end": 46, "dry_run": true,
+  "operations": [
+    {"op":"character","binding":"Hero","mesh":"/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP"},
+    {"op":"clip","binding":"Hero","clip":"/Game/Motion/A_Step"},
+    {"op":"camera","binding":"Wide","focal_length":35},
+    {"op":"transform","binding":"Wide","keys":[
+      {"frame":0,"translation":[0,-350,110],"rotation":[0,0,90]},
+      {"frame":45,"translation":[0,-240,100],"rotation":[0,0,90]}
+    ]},
+    {"op":"camera","binding":"Close","focal_length":60},
+    {"op":"transform","binding":"Close","keys":[{"frame":0,"translation":[20,-210,135],"rotation":[0,0,90]}]},
+    {"op":"cut","binding":"Wide","start":0,"end":20},
+    {"op":"cut","binding":"Close","start":20,"end":46}
+  ]
+}
+```
+
+Playback and section ends are exclusive. Use unique binding names. `character` and `camera` create spawnables. Supply a saved top-level `level` and use `{"op":"bind_actor","binding":"Dock","actor":"DockStart"}` to possess an existing actor by unique name, label or object path. Sequencer rotations are [roll, pitch, yaw] in degrees. Use `sequence_inspect` with optional `frames` to check the active camera, ranges, keys and bindings. `sequence_apply` takes `asset`, `expected_revision`, `operations` and optional updated timing. Use the zero-based `section` index to edit an existing clip, transform section or cut. Use `lens` with `binding` and `focal_length` to change a spawnable camera's lens in mm.
+
+#### Control Rig
+
+Use `animation_inspect_controls` on a rig Blueprint. Add a `control_keys` operation to a character binding in `sequence_create` or `sequence_apply`. Key local control channels by name. Transform controls accept translation, rotation in degrees and scale. Position, rotator, scale and 2D controls take arrays. Switches, floats and integers take scalar values. Include the IK switch required by the rig. The following example uses Lyra control names.
+
+```json
+{
+  "op":"control_keys", "binding":"Hero",
+  "rig":"/Game/Characters/Heroes/Mannequin/Rig/CR_Mannequin_Body",
+  "keys":[
+    {"control":"arm_l_fk_ik_switch","frame":0,"value":true},
+    {"control":"hand_l_ik_ctrl","frame":0,"value":{"translation":[1,1,1]}},
+    {"control":"hand_l_ik_ctrl","frame":25,"value":{"translation":[0,0,20]}},
+    {"control":"foot_l_ik_ctrl","frame":0,"value":{"translation":[0,0,0]}}
+  ]
+}
+```
+
+Bake a saved binding via `animation_bake_control_rig` with the new clip `asset`, source `sequence`, `binding`, matching `skeleton` and optional saved `level`. Rig keys and baking run in an isolated offscreen editor because UE 5.4 requires editor modes for track creation. Only the requested output package is published. Verify the baked clip using `animation_preview` and `animation_validate`. Rig graph changes still use `blueprint_apply`.
 
 ### Import FBX meshes and PNG textures on Win64
 
-Close the project editor first. Both tools perform a real import into temporary packages by default. Check the returned measurements, then repeat with `dry_run:false` and the returned `source_sha256` to pin the input. The Python client supplies the action for MCP calls. For CLI requests use the full JSON shown below.
+Both tools perform a real import into temporary packages by default. Check the returned measurements, then repeat with `dry_run:false` and the returned `source_sha256` to pin the input. The Python client supplies the action for MCP calls. For CLI requests use the full JSON shown below.
 
 The commandlet reads local files under `F:/pp-blender-agentic` by default. To replace that list, configure the project's `Config/DefaultEngine.ini`. Add one entry for each trusted directory.
 
@@ -385,7 +470,7 @@ For functions on a Blueprint class use its generated class object path, e.g.
 `expected_revision` compares the SHA-1 of the saved `.uasset`. It is required by
 the MCP `blueprint_apply` tool and recommended for CLI requests. The commandlet
 also checks that the original file did not change during the edit. These checks
-do not lock out an independently running editor. Enable LiveEditor for supported Blueprint actions or keep the editor closed.
+do not lock out an independently running editor. Enable LiveEditor or keep the editor closed.
 
 ```json
 {

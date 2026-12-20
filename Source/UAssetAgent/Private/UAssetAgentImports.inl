@@ -320,6 +320,12 @@ static void PublishImports(TArray<FImportOutput>& Outputs, const FString& Scratc
         Item.After = Revision(Item.Staged);
         Require(Files.MakeDirectory(*FPaths::GetPath(Item.Filename), true), TEXT("Cannot create destination folder"));
     }
+    if (!WorkerStage.IsEmpty())
+    {
+        for (const auto& Item : Outputs)
+        { Item.Result->SetStringField(TEXT("revision"), StageWrite(Response, Item.Package, Item.Filename, Item.Before, Item.Staged)); }
+        return;
+    }
     BackupMaintenance(Originals, Response);
     const FJson Backups = Object(Response, TEXT("backups"));
     for (const auto& Pair : Originals)

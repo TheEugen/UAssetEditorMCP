@@ -44,6 +44,13 @@ def main():
         stale = dict(before)
         stale[child] = "0" * 40
         assert not run("move_asset", expect=False, **move, expected_revisions=stale, dry_run=False)["saved"]
+        if preview.get("live_editor") and not leave and sys.platform == "win32":
+            # Holding a referencer open denies the editor's replacement
+            # after it has already published the new destination.
+            with file(label).open("rb"):
+                rejected = run("move_asset", expect=False, **move, expected_revisions=before, dry_run=False)
+            assert rejected.get("save_attempted") and rejected["rollback_failures"] == []
+            assert not file(target).exists() and all(digest(file(name)) == rev for name, rev in before.items())
         saved = run("move_asset", **move, expected_revisions=before, dry_run=False)
         assert saved["saved"] and file(source).exists() == leave
         assert {name: digest(Path(path)) for name, path in saved["backups"].items()} == before

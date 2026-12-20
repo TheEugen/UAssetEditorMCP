@@ -42,6 +42,13 @@ static void ControlRigAction(const FString& Action, UBlueprint* Blueprint, const
     TArray<FString> Parts;
     Files.FindFiles(Parts, *(Scratch / TEXT("*")), true, false);
     Require(Parts.Num() == 1, TEXT("Control Rig requires multiple backing files"));
+    if (!WorkerStage.IsEmpty())
+    {
+        Require(Files.MakeDirectory(*WorkerStage, true) &&
+            Files.Copy(*(WorkerStage / FPaths::GetCleanFilename(Filename)), *Staged, false) == COPY_OK, TEXT("Cannot stage rig"));
+        Response->SetStringField(TEXT("staged_revision"), Revision(Staged));
+        return;
+    }
     BackupMaintenance({{Package, Before}}, Response);
     Require(Revision(Filename) == Before, TEXT("Control Rig changed before publication"));
     ResetLoaders(Blueprint->GetOutermost());

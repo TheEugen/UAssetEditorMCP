@@ -1,13 +1,15 @@
 {
   "FileVersion": 3,
-  "Version": 4,
-  "VersionName": "2.0.0",
+  "Version": 5,
+  "VersionName": "2.1.0",
   "FriendlyName": "UAsset Agent",
   "Description": "JSON Blueprint editing commandlet for AI agents. Targets Unreal Engine 5.4.",
   "Category": "Editor",
   "CanContainContent": false,
   "EnabledByDefault": true,
   "Plugins": [
+    {"Name": "SequencerScripting", "Enabled": true, "Optional": true},
+    {"Name": "PythonScriptPlugin", "Enabled": true, "Optional": true},
     {"Name": "Niagara", "Enabled": true, "Optional": true},
     {"Name": "ControlRig", "Enabled": true, "Optional": true}
   ],

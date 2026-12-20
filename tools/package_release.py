@@ -138,6 +138,7 @@ def main():
                 for path in sorted((plugin / folder).rglob("*")):
                     if path.is_file():
                         bundle.write(path, path.relative_to(plugin))
+            bundle.write(ROOT / "Resources/motion.py", "Resources/motion.py")
             for name in CLIENT_FILES:
                 bundle.write(ROOT / name, name)
         extracted = work / "extracted"

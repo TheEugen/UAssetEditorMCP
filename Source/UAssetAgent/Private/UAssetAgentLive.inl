@@ -34,10 +34,14 @@ static void CheckLiveTarget(const FString& Package, const FString& Filename, boo
     }
 }
 
+#include "UAssetAgentLiveBatch.inl"
+
 static void LiveRequest(const FJson& Request, const FJson& Response)
 {
     RequireEditorIdle();
     const FString Action = String(Request, TEXT("action"));
+    if (Action == TEXT("live_check")) { return; }
+    if (Action == TEXT("live_publish")) { PublishLiveBatch(Request, Response); return; }
     const FString Package = PackagePath(Request);
     if (Action == TEXT("inspect") || Action == TEXT("components"))
     {
@@ -151,6 +155,28 @@ void StartLiveEditor()
 {
 #if PLATFORM_WINDOWS
     if (!GIsEditor || IsRunningCommandlet() || !FPaths::IsProjectFilePathSet()) { return; }
+    // UE 5.4's Control Rig track factory requires level editor modes and
+    // asserts in a commandlet. Run this one job in a separate offscreen editor.
+    FString Job;
+    if (FParse::Value(FCommandLine::Get(), TEXT("UAssetMotionWorker="), Job))
+    {
+        FGuid Id;
+        if (!FGuid::ParseExact(Job, EGuidFormats::Digits, Id)) { return; }
+        const FString Run = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("UAssetAgent/Runs") /
+            Id.ToString(EGuidFormats::Digits).ToLower());
+        FCoreDelegates::OnFEngineLoopInitComplete.AddLambda([Run]()
+        {
+            LiveTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Run](float)
+            {
+                const FString Params = FString::Printf(TEXT("-Request=\"%s\" -Response=\"%s\""),
+                    *(Run / TEXT("request.json")), *(Run / TEXT("response.json")));
+                NewObject<UUAssetAgentCommandlet>()->Main(Params);
+                FPlatformMisc::RequestExit(false);
+                return false;
+            }), 0.5f);
+        });
+        return;
+    }
     bool Enabled = false;
     GConfig->GetBool(TEXT("UAssetAgent"), TEXT("LiveEditor"), Enabled, GEngineIni);
     if (!Enabled && !FParse::Param(FCommandLine::Get(), TEXT("UAssetAgentLive"))) { return; }

@@ -302,6 +302,17 @@ static void SaveLevelChanges(const FString& MapFile, const FString& ExternalDire
     Response->SetObjectField(TEXT("backups"), Backups);
     Require(LevelRevision(MapFile, ExternalDirectory) == Before, TEXT("Level or external actors changed during the request"));
     Writes.Sort([](const FLevelWrite& A, const FLevelWrite& B) { return A.Filename < B.Filename; });
+    if (!WorkerStage.IsEmpty())
+    {
+        for (const auto& Write : Writes)
+        {
+            const FString Old = Write.Backup.IsEmpty() ? FString() : Revision(Write.Backup);
+            if (Write.Delete && Old.IsEmpty()) { continue; }
+            StageWrite(Response, Write.Package->GetName(), Write.Filename, Old, FString(),
+                Write.Delete ? nullptr : Write.Package, Write.Top, Write.Package == World->GetPackage() ? RF_Standalone : RF_NoFlags);
+        }
+        return;
+    }
     TArray<FString> Changed;
     for (int32 Index = 0; Index < Writes.Num(); ++Index)
     {
@@ -530,5 +541,16 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
         Results.Add(JsonValue(Result));
     }
     Response->SetArrayField(TEXT("operations"), Results);
+    FJson Plan = MakeShared<FJsonObject>();
+    TArray<FString> Changed;
+    for (const auto& Pair : Changes)
+    {
+        const FString Name = Pair.Key->GetName();
+        const FString File = Pair.Key == World->GetPackage() ? MapFile : AssetFilename(Name);
+        Plan->SetStringField(Name, IFileManager::Get().FileExists(*File) ? Revision(File) : FString());
+        Changed.Add(Name);
+    }
+    Response->SetObjectField(TEXT("revisions"), Plan);
+    Response->SetArrayField(TEXT("changed_packages"), LevelStrings(Changed));
     if (!DryRun) { SaveLevelChanges(MapFile, ExternalDirectory, Before, Changes, Deletions, World, Response); }
 }
