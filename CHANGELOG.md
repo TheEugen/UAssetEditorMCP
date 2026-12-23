@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.2.1 (protocol 37)
+
+- Add Retarget Pose From Mesh to animation pose graphs with an IK Retargeter asset. Use Attached Parent defaults to true.
+
+## 2.2.0 (protocol 37)
+
+- Import a skinned FBX on Win64, reuse a compatible skeleton or generate one, and optionally generate a physics asset.
+- Build and inspect master materials with parameter nodes, texture channels, math, static switches and SM5 shader validation.
+- Assign materials by name or index on saved skeletal meshes and preserve assignments by name on replacement.
+
+## Unreleased — protocol 35
+
+- Opt in to live Blueprint and component inspection, creation and editing on Win64.
+  The editor rejects dirty targets and stale revisions, publishes only successfully
+  staged packages and reloads loaded Blueprints. Previews run in isolation.
+
+## Protocol 34
+
+- Import authored FBX LodGroups by group name with `lods: "from_file"` and
+  optional `lod_screen_sizes`. Import and inspection report triangle counts
+  and screen sizes for every LOD in `lod_details`.
+
+## Protocol 33
+
+- Import FBX static meshes and PNG textures on Win64 with source folder checks,
+  optional SHA-256 verification, preview measurements and revision-checked replacement.
+- Inspect mesh bounds, geometry, collision, material slots and texture settings.
+  Bind a material by slot name or index with `set_material_slot`.
+- Stage all meshes from one file together and roll back failed publication.
+
 ## 2.0.0 — protocol 2
 
 - Edit Animation and Widget Blueprints through the existing revision, dry-run,

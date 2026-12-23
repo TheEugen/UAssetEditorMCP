@@ -1,4 +1,276 @@
-# UAsset Agent JSON protocol, version 29
+# UAsset Agent JSON protocol, version 37
+
+### Working with Unreal Editor open on Win64
+
+Use the protocol 37 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
+
+```ini
+[UAssetAgent]
+LiveEditor=True
+```
+
+Enable this only in a trusted local workspace. The editor accepts requests from processes with write access to its `Saved/UAssetAgent/Live` directory. It opens no network port. The client discovers the editor on each request. When the editor is closed, the usual commandlet workflow applies.
+
+1. Use `blueprint_inspect` or `blueprint_components` on a saved Blueprint. A live response includes `live_editor:true` and `editor_dirty`. The snapshot comes from editor memory. The revision is still the SHA-1 of the saved file. Save or revert unsaved changes in Unreal before editing.
+2. Preview `blueprint_apply` with that `expected_revision` and `dry_run:true`, or preview a new Blueprint with `blueprint_create`. Previews and edits compile in a separate commandlet using saved dependencies. A preview never publishes a package.
+3. Repeat with `dry_run:false` to save. The commandlet stages a single package under `Saved/UAssetAgent/Runs`. The original editor checks the target again on its game thread, backs up an existing asset, publishes the staged file and refreshes the Asset Registry. Loaded packages are reloaded. Check `saved`, `revision`, `backup` and `editor_reloaded`. A reload can reset selection or reopen asset tabs. Use the backup for recovery instead of relying on editor Undo.
+
+Live operations refuse play, simulation, active transactions and saves. A dirty target, revision conflict or editor restart blocks publication. If the editor times out after accepting work, or reports a reload error with `saved:true`, inspect before retrying. Other queries still read saved files.
+
+For integration testing, start a disposable editor with the flag above and run `python tests/integration_live.py --engine <UE-root> --project <disposable.uproject>`. The test creates a uniquely named Blueprint under `/Game/__UAssetAgentTests`. The same arguments work for `tests/integration_motion.py` and `tests/integration_move.py`. Add `--lyra-rig` to the motion test in a disposable Lyra copy with the Manny mesh and rig.
+
+### Live saves across asset types
+
+Use the same tools with a single enabled editor open. This includes Control Rig graph edits, FBX meshes and authored LODs, textures, material instances, data assets, mesh slots, animation sequences, montages, level edits, duplication, moves, reference replacement, redirector fixup and deletion. Inspection outside the live Blueprint tools sees saved files. Save dependencies first if their unsaved state matters.
+
+Preview with `dry_run:true`. Single-asset edits use `expected_revision`. For moves, reference replacements and redirector fixup, pass the complete preview `revisions` as `expected_revisions`. A level's single revision covers the map and its external actors. Live deletion requires a matching revision and no referencers, including when `force:true`. A move can rename an asset by changing the last path segment.
+
+A worker writes only to staging. The original editor checks the session, revisions, dirty packages and known referencers, then verifies backups and publishes on the game thread. The response includes the `staged` plan with before/after hashes and `backups` keyed by package. An empty hash means absent. Failed writes attempt rollback in reverse order. Check `rollback_failures` and restore affected backups with the editor closed if needed. A process crash can interrupt a multi-file save. Reloading a level can reset selection and undo history. If `saved:true` accompanies an error, inspect disk and reopen affected assets before making another edit.
+
+### Animation and Sequencer
+
+Enable Unreal's Python Editor Script Plugin and Sequencer Scripting. Enable Control Rig for rig operations. Install the matching plugin including `Resources/motion.py`. Motion tools use the exact MCP name as the CLI action. Their output is under `result`, with revision and save state at the top level. Writes default to preview. New assets require unused project paths. Inspect a saved asset for its revision before applying changes. Read paths can include engine assets.
+
+#### Bone tracks and diagnostics
+
+1. Call `animation_inspect_skeleton` on a skeleton, skeletal mesh or sequence. Each bone has a zero-based parent index (-1 for root) and local reference transform. Use the exact bone names returned.
+2. Use `animation_create_sequence` with integer fps (1?240) and duration in seconds spanning a whole number of frames. Supply local translation in cm, a unit quaternion in XYZW order and scale. Omitted components use the reference transform at that key. Times are strictly increasing integer display frames. End poses hold outside the supplied keys. Position and scale interpolate linearly. Rotation takes the short quaternion arc.
+
+```json
+{
+  "action": "animation_create_sequence",
+  "asset": "/Game/Motion/A_Step",
+  "skeleton": "/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP_Skeleton",
+  "fps": 30, "duration": 1.5, "dry_run": true,
+  "tracks": [
+    {"bone": "Root", "keys": [
+      {"frame": 0, "translation": [0,0,0]},
+      {"frame": 45, "translation": [45,0,0]}
+    ]},
+    {"bone": "upperarm_r", "keys": [
+      {"frame": 0, "rotation": [0,0,0,1]},
+      {"frame": 12, "rotation": [0,0,-0.6,0.8]},
+      {"frame": 24, "rotation": [0,0,0.8,0.6]},
+      {"frame": 45, "rotation": [0,0,0,1]}
+    ]}
+  ]
+}
+```
+
+3. Save with `dry_run:false`. Use `animation_preview` with `asset`, `frames` and optional `bones` to scrub saved poses in local and component space. For example, 30 fps over 1.5 seconds has samples 0 through 45. Use `animation_set_bone_keys` with `asset`, `expected_revision` and the same `tracks` format to replace only the named tracks.
+4. Call `animation_validate` with optional `feet`, inclusive `start` and `end`, sample `frames` and `bones`. It reports timing, tracks missing from the skeleton, root displacement and each foot's maximum component-space distance in cm from the first pose in the interval. Choose a planted interval. Actor motion outside the clip is excluded.
+5. Call `animation_capture_frames` with `asset`, `frames` (1?120) and `view` (`side`, `front`, `top`). The default draws bones. Supply a compatible skeletal `mesh` for shaded CPU renders of the skinned imported LOD0. All frames share one orthographic framing. These diagnostic PNGs omit materials, morphs, cloth and scene lighting. If imported geometry is missing, omit `mesh`. The absolute paths in `result.images` point into the run directory. Preview and capture do not save project content.
+
+#### Level Sequences and cameras
+
+```json
+{
+  "action": "sequence_create", "asset": "/Game/Motion/LS_Demo",
+  "fps": 30, "start": 0, "end": 46, "dry_run": true,
+  "operations": [
+    {"op":"character","binding":"Hero","mesh":"/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP"},
+    {"op":"clip","binding":"Hero","clip":"/Game/Motion/A_Step"},
+    {"op":"camera","binding":"Wide","focal_length":35},
+    {"op":"transform","binding":"Wide","keys":[
+      {"frame":0,"translation":[0,-350,110],"rotation":[0,0,90]},
+      {"frame":45,"translation":[0,-240,100],"rotation":[0,0,90]}
+    ]},
+    {"op":"camera","binding":"Close","focal_length":60},
+    {"op":"transform","binding":"Close","keys":[{"frame":0,"translation":[20,-210,135],"rotation":[0,0,90]}]},
+    {"op":"cut","binding":"Wide","start":0,"end":20},
+    {"op":"cut","binding":"Close","start":20,"end":46}
+  ]
+}
+```
+
+Playback and section ends are exclusive. Use unique binding names. `character` and `camera` create spawnables. Supply a saved top-level `level` and use `{"op":"bind_actor","binding":"Dock","actor":"DockStart"}` to possess an existing actor by unique name, label or object path. Sequencer rotations are [roll, pitch, yaw] in degrees. Use `sequence_inspect` with optional `frames` to check the active camera, ranges, keys and bindings. `sequence_apply` takes `asset`, `expected_revision`, `operations` and optional updated timing. Use the zero-based `section` index to edit an existing clip, transform section or cut. Use `lens` with `binding` and `focal_length` to change a spawnable camera's lens in mm.
+
+#### Control Rig
+
+Use `animation_inspect_controls` on a rig Blueprint. Add a `control_keys` operation to a character binding in `sequence_create` or `sequence_apply`. Key local control channels by name. Transform controls accept translation, rotation in degrees and scale. Position, rotator, scale and 2D controls take arrays. Switches, floats and integers take scalar values. Include the IK switch required by the rig. The following example uses Lyra control names.
+
+```json
+{
+  "op":"control_keys", "binding":"Hero",
+  "rig":"/Game/Characters/Heroes/Mannequin/Rig/CR_Mannequin_Body",
+  "keys":[
+    {"control":"arm_l_fk_ik_switch","frame":0,"value":true},
+    {"control":"hand_l_ik_ctrl","frame":0,"value":{"translation":[1,1,1]}},
+    {"control":"hand_l_ik_ctrl","frame":25,"value":{"translation":[0,0,20]}},
+    {"control":"foot_l_ik_ctrl","frame":0,"value":{"translation":[0,0,0]}}
+  ]
+}
+```
+
+Bake a saved binding via `animation_bake_control_rig` with the new clip `asset`, source `sequence`, `binding`, matching `skeleton` and optional saved `level`. Rig keys and baking run in an isolated offscreen editor because UE 5.4 requires editor modes for track creation. Only the requested output package is published. Verify the baked clip using `animation_preview` and `animation_validate`. Rig graph changes still use `blueprint_apply`.
+
+### Import FBX meshes and PNG textures on Win64
+
+All import tools perform a real import into temporary packages by default. Check the returned measurements, then repeat with `dry_run:false` and the returned `source_sha256` to pin the input. The Python client supplies the action for MCP calls. For CLI requests use the full JSON shown below.
+
+The commandlet reads local files under `F:/pp-blender-agentic` by default. To replace that list, configure the project's `Config/DefaultEngine.ini`. Add one entry for each trusted directory.
+
+```ini
+[UAssetAgent]
++ImportRoots=F:/pp-blender-agentic
++ImportRoots=D:/Art/Deliveries
+```
+
+The commandlet verifies the final Windows file handle against the allowed directories, rejects parent traversal and checks the optional SHA-256 before importing a private copy under the project's Saved directory. Source files must be smaller than 2 GiB. Keep delivery folders separate from project output.
+
+#### Skeletal meshes
+
+Call `blueprint_import_skeletal_mesh` with a full destination package. Supply a skinned FBX that produces one mesh. The tool imports base geometry and weights and skips animation, morph targets, additional LODs, textures and embedded materials.
+
+```json
+{
+  "action": "import_skeletal_mesh",
+  "asset": "/Game/Cast/SK_Captain",
+  "source": "D:/Art/Deliveries/SK_Captain.fbx",
+  "create_physics_asset": true,
+  "options": {"uniform_scale": 1, "convert_scene": true, "force_front_x": false, "normals": "import"}
+}
+```
+
+By default a new mesh gets a sibling `_Skeleton`. Supply `"skeleton":"/Game/Cast/SK_Captain_Skeleton"` to share a saved project skeleton. Every imported bone must exist with the same parent. The shared skeleton stays unchanged. Set `create_physics_asset` to generate a sibling `_PhysicsAsset` with bodies. Generated packages must be new. A collision or failed generation stops the entire import.
+
+The result includes `skeleton`, `physics_asset`, `physics_bodies`, `bones`, `vertices`, `triangles`, `uv_channels`, `material_slots` and the mesh revision. The same fields are available from `blueprint_asset_inspect`. Supply `materials` as a map from exact slot names to saved material packages. Normal import modes match static meshes.
+
+Replacing a mesh requires `replace:true` and the mesh's `expected_revision`. This replaces the mesh package, including any custom mesh edits. It reuses the existing skeleton and physics asset by default and carries over materials by slot name. Generated dependencies are never overwritten.
+
+#### Static meshes
+
+Call `blueprint_import_static_mesh` with a project destination **folder**.
+
+```json
+{
+  "action": "import_static_mesh",
+  "source": "F:/pp-blender-agentic/KAN-175/SM_CannonballChain/r01/SM_CannonballChain.fbx",
+  "source_sha256": "9d490a305506cdfd076fb8e807b07b2609d3258a851fcd0c96ab72e8fc3fe3ae",
+  "destination": "/Game/Polynesien/Item/Cannonballs/Mesh",
+  "combine_meshes": true,
+  "options": {
+    "uniform_scale": 1.0, "convert_scene": true, "force_front_x": false,
+    "normals": "import", "auto_collision": false, "nanite": false, "lightmap_uvs": false
+  },
+  "dry_run": true
+}
+```
+
+The example shows the defaults. For `normals`, choose `import`, `compute` or `import_tangents` (normals and tangents). Combined meshes use the FBX file stem. Set `combine_meshes:false` for one package per mesh with its FBX node name and shared scene origin. Use unique Unreal-compatible names. The importer keeps one convex hull per matching `UCX_` mesh. Automatic collision is off by default.
+
+To bind an existing material, add `"materials":{"M_CannonballChain":"/Game/Polynesien/Item/Cannonballs/Material/MI_CannonballChain"}`. New unmapped slots return `material:null`. The importer creates no materials or textures from FBX. Replacement carries over assignments by slot name unless the request explicitly overrides them.
+
+Read the ordered `material_slots` array of `{index,name,material}` on each entry in `meshes`. Each entry includes `package`, `revision`, `bounds_cm` (min, max and size in XYZ order), LOD 0 `triangles`, `vertices`, `uv_channels`, total `lods` and `collision` (convex hulls, total simple shapes and complex-as-simple flag). The same measurements are available on `blueprint_asset_inspect`. Import diagnostics appear in `warnings` and `errors` for the file.
+
+#### Authored FBX levels of detail
+
+Set `lods` at the top level of the request. This example previews one palm with four authored levels.
+
+```json
+{
+  "action": "import_static_mesh",
+  "source": "F:/pp-blender-agentic/KAN-192/SM_PalmCollection/r01/SM_PritchardiaPacifica_01.fbx",
+  "destination": "/Game/Polynesien/World/Flora/Palms/Mesh",
+  "lods": "from_file",
+  "lod_screen_sizes": [1.0, 0.45, 0.2, 0.05],
+  "dry_run": true
+}
+```
+
+Each FBX LodGroup becomes a mesh named after the group. Use an Unreal identifier for the group and one mesh child per level in order, up to eight levels. Name collision hulls after the first child, for example `UCX_SM_PritchardiaPacifica_01_LOD0_01`. With groups present, the importer separates groups and loose meshes regardless of `combine_meshes`. Without a group, the usual combine and naming rules apply. Omit `lods` for protocol 33 behavior.
+
+Omit `lod_screen_sizes` for automatic screen sizes. Explicit sizes require a LodGroup and one strictly decreasing number per level in [0, 1]. Import and inspection return an ordered `lod_details` array with `index`, `triangles` and `screen_size` per level. The numeric `lods` count and top-level LOD 0 measurements are unchanged.
+
+When the destination already exists, inspect it first and include `replace:true` and its `expected_revision` even for a preview. The normal material, revision and backup rules apply.
+
+#### Material slot editing
+
+Read `material_slots` and `revision` from `blueprint_asset_inspect` on a saved static or skeletal mesh. Use `blueprint_asset_apply` with that `expected_revision` and this operation. Supply a material or material instance package. Select an existing slot by exact name or zero-based integer index. Duplicate names require an index.
+
+```json
+{"op":"set_material_slot","slot":"M_CannonballChain","material":"/Game/Polynesien/Item/Cannonballs/Material/MI_CannonballChain"}
+```
+
+For example, after creating the captain material, preview a skeletal mesh assignment with this CLI request. Replace the revision with the inspection result. Check the returned slots and repeat with `dry_run:false` to save. The operation retains imported slot names, UV data and section mappings. It changes the asset's default material, so component overrides still take precedence.
+
+```json
+{
+  "action":"asset_apply",
+  "asset":"/Game/Cast/SK_Captain",
+  "expected_revision":"<mesh revision>",
+  "operations":[{"op":"set_material_slot","slot":0,"material":"/Game/Cast/M_Captain"}]
+}
+```
+
+#### Textures
+
+Call `blueprint_import_texture` with a full destination **package**.
+
+```json
+{
+  "action": "import_texture",
+  "source": "F:/pp-blender-agentic/KAN-175/SM_CannonballChain/r01/T_CannonballChain_ORM.png",
+  "asset": "/Game/Polynesien/Item/Cannonballs/Material/T_CannonballChain_ORM",
+  "kind": "masks",
+  "dry_run": true
+}
+```
+
+| kind | sRGB | Compression | Usage |
+|---|---|---|---|
+| `color` | on | Default | Base color with optional alpha |
+| `normal` | off | Normalmap | DirectX by default. Set `flip_green:true` for the opposite convention. |
+| `masks` | off | Masks | Packed occlusion, roughness and metallic |
+
+Texture results include `package`, `revision`, `resolution` as [width, height], `srgb`, `compression`, `flip_green` and `has_alpha`.
+
+#### Replacements and recovery
+
+A new asset has a null preview revision. Existing assets require `replace:true` and the current `expected_revision` from inspection, including during preview. When importing several meshes use `expected_revisions` keyed by full package path for all existing outputs. A replacement keeps the same package and object path. Check `backups` for the original files.
+
+All packages from one file are staged before publication. A failed publication rolls back already published packages and lists any failed recoveries in `rollback_failures`. Each rename requires the staging and destination directories to be on the same volume. A process crash or storage failure can interrupt recovery. Check files against backups before retrying.
+
+#### Integration test
+
+Run `python tests/integration_imports.py --engine <UE-root> --project <disposable.uproject>` with the plugin enabled and KAN-175 r01 available. For alpha, folder rejection, axis, UCX and rollback checks, add `--fixtures`. In that disposable project, allowlist both the delivery directory and the absolute path of its `Fixtures` folder. Place `Multi.fbx` there with two 20 cm cubes named `PositiveX` and `NegativeX` centred at X = 100 and -200 cm respectively and one matching UCX hull per cube.
+
+Run `python tests/integration_lods.py --engine <UE-root> --project <disposable.uproject>` with the same allowlisted folders and the KAN-190 and KAN-192 r01 deliveries. This checks preview, group naming, collision, one-level fallback, revision-checked replacement, material slots, thresholds and a Blueprint reference after reload.
+
+### User-defined enums and structs
+
+`blueprint_asset_inspect` returns `enum_entries` with stable internal names, display names, values and indices, or `struct_fields` with field GUIDs, friendly names, reflected property names, types and defaults. Native C++ definitions are outside these operations.
+
+Use the following operations in `blueprint_asset_apply`. Enum selectors use the internal `name` returned by inspection. Struct selectors accept a friendly name or field GUID.
+
+| Operation | Fields |
+|---|---|
+| `add_enum_entry` | `display_name` |
+| `rename_enum_entry` | `entry`, `display_name`. Changes the display name while preserving the internal identity. |
+| `remove_enum_entry` | `entry` |
+| `move_enum_entry` | `entry`, zero-based target `index` |
+| `add_struct_field` | `name`, Blueprint pin `type`, optional Unreal-text `default` |
+| `rename_struct_field` | `field`, new `name` |
+| `remove_struct_field` | `field` |
+| `set_struct_field_type` | `field`, Blueprint pin `type` |
+| `set_struct_field_default` | `field`, Unreal-text `value` |
+| `move_struct_field` | `field`, `relative_to`, `position` of `before` or `after` |
+
+These operations load the transitive hard referencers before invoking Unreal's enum and structure editor utilities. The preview compiles Blueprint consumers, stages the resulting packages and returns `revisions` and `changed_packages`. To save a type with consumers, repeat the batch with `dry_run:false`, the type's `expected_revision`, and the entire preview `revisions` map as `expected_revisions`. Publication backs up every affected package and attempts rollback if a write fails. A revision mismatch, failed compilation or incomplete reference scan aborts the edit.
+
+Removing entries/fields or changing a field's type uses Unreal's migration behavior and can discard values. Review the preview and consumer diagnostics. Enums and structs must retain at least one entry/field. Referencers must be writable project packages with a single backing file.
+
+### Control Rig Blueprints
+
+Use Blueprint inspect/apply for Control Rig assets. Inspection returns `kind:"control_rig"`, `rig_graphs` with node and pin paths, and hierarchy initial local transforms. Summary omits nodes and links. Graph mode selects a RigVM graph by its returned path. Apply requires `expected_revision` and defaults to preview.
+
+Operations are `add_rig_unit` (`struct`, unique `name`, optional `x`, `y`), `remove_rig_node` (`name`), `set_rig_pin_default` (`pin`, `value`), `connect_rig_pins` and `disconnect_rig_pins` (`from`, `to`). Each accepts optional `graph`, defaulting to the root model. `set_rig_initial_transform` takes hierarchy element `name`, `type`, and a transform string in the format returned by inspection. Graph edits use the RigVM controller and compile before saving. The ControlRig plugin and UAssetAgentRig module must be available.
+
+### Specialized K2 Blueprints
+
+Gameplay Ability Blueprints and Editor Utility Blueprints support the normal Blueprint inspection and edit operations. Editor Utility Widget Blueprints support widget trees, events, slots, defaults and graphs through the Widget Blueprint operations. These retain their original asset subclass and use Unreal's registered compiler. Inspect the returned class and kind before editing.
+
+`reparent` respects the Blueprint subclass's allowed and disallowed parent classes. Gameplay Ability parents must derive from `GameplayAbility`. Editor Utility Blueprints require editor-only parents outside the widget hierarchy. Editor Utility Widget parents must derive from `EditorUtilityWidget`.
 
 ### Lyra inventory item definitions
 
@@ -51,6 +323,40 @@ List a plugin with `{"action":"list","path":"/ShooterCore"}`. Inspect the return
 {"op":"recompile_niagara_system"}
 ```
 
+### Retarget Pose From Mesh
+
+Requires plugin version 2.2.1 or later and Unreal's IK Rig plugin. Inspect the
+Animation Blueprint with `blueprint_inspect`, `response_mode:"graph"` and
+`graph:"AnimGraph"`. Find the Output Pose node (class `AnimGraphNode_Root`).
+Use its `id` and the inspected revision in this `blueprint_apply` request.
+
+```json
+{
+  "asset": "/Game/Characters/Roan/ABP_Roan_Retarget",
+  "expected_revision": "<revision>",
+  "dry_run": true,
+  "response_mode": "graph",
+  "graph": "AnimGraph",
+  "operations": [
+    {"op":"add_node","graph":"AnimGraph","kind":"retarget_pose_from_mesh","id":"retarget","retargeter":"/Game/Characters/Roan/RTG_Manny_Roan","use_attached_parent":true,"x":-400,"y":0},
+    {"op":"connect","graph":"AnimGraph","from":{"node":"retarget","pin":"Pose"},"to":{"node":"<output-pose-guid>","pin":"Result"}}
+  ]
+}
+```
+
+`retargeter` is the package path of an existing IK Retargeter under a project
+content mount. Omit the object suffix. `use_attached_parent` defaults to true.
+If false, provide a source through `SourceMeshComponent` before compilation.
+Keep existing pose links unless you intend to replace them and explicitly set
+`replace:true` on `connect`.
+
+Check the preview diagnostics, `properties["Node.IKRetargeterAsset"]`,
+`properties["Node.bUseAttachedParent"]` and the `Pose` link. Repeat with
+`dry_run:false` and the same revision to compile and save. Inspect again to
+verify the saved graph. For an existing node, use `set_anim_node_property`
+with `Node.IKRetargeterAsset` (full object path) or `Node.bUseAttachedParent`
+(Unreal text `"True"` or `"False"`).
+
 ### Layered Blend per Bone
 
 In an animation pose graph, add the node with one or more branch-filter layers. Bones are validated when the AnimBP has a target skeleton. Each layer exposes a pose and a weight pin. Connect locomotion to `BasePose`, the emote to `BlendPoses_0`, and the node's `Pose` to the downstream pose input. Further layers are evaluated in array order.
@@ -80,7 +386,7 @@ In an animation pose graph, add the node with one or more branch-filter layers. 
 Targets Unreal Engine 5.4.4 normal class, Animation, Widget, Interface, Macro Library, Function Library and Lyra experience Blueprints. The plugin loads the actual
 asset, edits Unreal's graph objects, compiles, and saves through `SavePackage`.
 Use package paths such as `/Game/Characters/BP_Player`, never filesystem paths
-or `.uasset` extensions. Close this project's editor for mutations, including dry runs. Read-only queries work with it open and report `may_not_see_unsaved_editor_changes: true` because the commandlet reads the saved packages.
+or `.uasset` extensions. Outside the live Blueprint workflow, close this project's editor for mutations, including dry runs. Disk queries work with it open and report `may_not_see_unsaved_editor_changes: true` because the commandlet reads the saved packages.
 
 ## Workflow
 
@@ -229,7 +535,7 @@ For functions on a Blueprint class use its generated class object path, e.g.
 `expected_revision` compares the SHA-1 of the saved `.uasset`. It is required by
 the MCP `blueprint_apply` tool and recommended for CLI requests. The commandlet
 also checks that the original file did not change during the edit. These checks
-do not lock out an independently running editor; keep it closed.
+do not lock out an independently running editor. Enable LiveEditor or keep the editor closed.
 
 ```json
 {
@@ -567,6 +873,9 @@ and `functions` with `InitialUpdateFunction`, `BecomeRelevantFunction` and
 `Node.Sequence`. Summary contains graph metadata and events, never full nodes
 or pin lists. Select nested graphs by their object path when names repeat.
 
+Use `add_node` in a pose graph for [Retarget Pose From Mesh](#retarget-pose-from-mesh)
+or [Layered Blend per Bone](#layered-blend-per-bone).
+
 ```json
 {"action":"inspect","asset":"/Game/Ship/ABP_Wheel","response_mode":"graph","graph":"AnimGraph"}
 ```
@@ -747,6 +1056,46 @@ a removed, retyped or purity-changing signature used by an external caller
 blocks the save. An additive signature change can proceed when all affected
 callers compile. Run these checks through the normal revision-guarded dry run
 and repeat the same batch to save.
+
+## Master materials (protocol 37)
+
+Use `blueprint_material_create` to build a new default-lit surface material. Preview first. The tool wires and lays out the graph, compiles its default SM5 permutation and reports `shader_errors`. Repeat with `dry_run:false` to save a new package. Existing targets are rejected.
+
+```json
+{
+  "action": "material_create",
+  "asset": "/Game/Cast/M_Captain",
+  "skeletal_mesh": true,
+  "nodes": [
+    {"id":"Albedo","type":"texture","texture":"/Game/Cast/T_Captain_BaseColor"},
+    {"id":"Normal","type":"texture","texture":"/Game/Cast/T_Captain_Normal"},
+    {"id":"ORM","type":"texture","texture":"/Game/Cast/T_Captain_ORM"},
+    {"id":"Tint","type":"vector","value":[1,0.8,0.5,1]},
+    {"id":"Color","type":"multiply","a":"Albedo","b":"Tint"},
+    {"id":"UseTint","type":"static_switch","value":true,"a":"Color","b":"Albedo"}
+  ],
+  "outputs": {
+    "base_color":"UseTint", "normal":"Normal", "ambient_occlusion":"ORM.r",
+    "roughness":"ORM.g", "metallic":"ORM.b"
+  }
+}
+```
+
+List 1–256 nodes in dependency order. Each `id` must be a unique identifier. A link names an earlier node. For vectors and textures, the default is RGB and the suffixes `.r`, `.g`, `.b` and `.a` select channels. Parameter nodes use `id` as the parameter name unless given a unique `name`.
+
+| Node type | Required fields |
+|---|---|
+| `scalar` | Numeric `value` |
+| `vector` | Linear RGBA `value` array |
+| `texture` | Saved Texture2D package in `texture`. Unreal selects the sampler from its settings. |
+| `static_switch` | Boolean `value`, true link `a`, false link `b` |
+| `multiply`, `add` | Links `a` and `b` |
+| `lerp` | Links `a`, `b` and `alpha` |
+| `one_minus` | Link `input` |
+
+Other outputs include `specular`, `emissive`, `opacity_mask` for `blend_mode:"masked"` and `opacity` for `blend_mode:"translucent"`. Only active inputs are accepted. Defaults are `blend_mode:"opaque"`, `two_sided:false` and `skeletal_mesh:true`.
+
+Use `blueprint_material_inspect` on a saved master to read its revision, expressions, input connections and supported surface outputs. Links use Unreal object names and zero-based output indices. Generated expressions use the prefix `Node_`. Use the instance operations below to customize a saved material instance.
 
 ## Material instances (protocol 3)
 
@@ -996,7 +1345,9 @@ To reuse a Lyra fragment in another item-definition Blueprint, add an operation 
 
 ### Blueprint diff
 
-Call `blueprint_diff` with `a` and `b`. Either may be a project content package or an absolute .uasset file under this project's Saved/UAssetAgent/Backups directory. Optional `normalize_paths` maps folder prefixes such as `{"/Game/Older/":"/Game/Newer/"}`. The response contains `identical` and ordered changes with a path, change kind, and before/after values. Node paths contain their GUID.
+Call `blueprint_diff` with `a` and `b`. Either may be a project content package or an absolute .uasset file under this project's Saved/UAssetAgent/Backups directory. Optional `normalize_paths` maps folder prefixes such as `{"/Game/Older/":"/Game/Newer/"}`. The response contains `identical` and ordered changes with a path, change kind, and before/after values. K2 node paths contain their GUID.
+
+Control Rig comparisons also include the RigVM model and hierarchy. Changes under `blueprint.rig_graphs` identify graphs by model path, nodes by name and pins by path. Links are compared by their endpoints. Changes under `blueprint.hierarchy` use the element type and name (for example, `Bone:root`) and include initial local transforms.
 
 ### Typed async nodes and multicast delegates
 

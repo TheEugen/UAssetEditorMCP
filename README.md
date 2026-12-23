@@ -18,6 +18,39 @@ and fixes redirectors in folders. Lyra experience editing covers class defaults
 and ordered Game Feature Actions. See [the protocol](docs/protocol.md)
 for the precise supported subset.
 
+Gameplay Ability Blueprints and Editor Utility Blueprints use the existing K2
+operations. Editor Utility Widgets also support widget-tree editing. Control Rig
+inspection and editing use RigVM model graphs, with operations for units, pin
+defaults, connections and initial hierarchy transforms.
+
+User-defined enum entries and struct fields can be added, renamed, reordered and
+removed. Struct field types and defaults can also be edited. These edits preview
+changes to saved consumers and require the preview revision map when publishing
+a change across several packages.
+
+On Win64, [protocol 37](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
+supports static and skeletal FBX import, PNG texture import, mesh measurements and material
+slot editing. Skeletal meshes can share a skeleton or generate one, with optional physics bodies.
+Use `"lods":"from_file"` to preserve authored static mesh detail levels.
+All import tools preview by default. Configure trusted import
+folders in the project's `DefaultEngine.ini`.
+
+Use [blueprint_material_create](docs/protocol.md#master-materials-protocol-37)
+to build a master material with parameter nodes, packed texture channels,
+arithmetic, interpolation and static switches. Preview compiles the shaders.
+Inspect the saved graph with `blueprint_material_inspect`.
+Use `blueprint_asset_apply` with [set_material_slot](docs/protocol.md#material-slot-editing)
+to assign a material or instance by name or index on a static or skeletal mesh.
+
+To exercise the full character workflow, run
+`python tests/integration_character.py --engine <UE-root> --project <disposable.uproject> --source <skinned.fbx>`
+on Win64. Use a trusted FBX with named material slots and bones large enough for physics generation.
+
+With IK Rig enabled, use [Retarget Pose From Mesh](docs/protocol.md#retarget-pose-from-mesh)
+to drive a child mesh from its attached parent. To test preview, save and reload on
+an empty AnimGraph in a disposable project, run
+`python tests/integration_retarget.py --engine <UE-root> --disposable-project <copy.uproject> --pair /Game/ABP_Child /Game/RTG_Parent_Child`.
+
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
 properties and a revision. Use `blueprint_asset_apply` to update a property or
 array element and `blueprint_asset_create` to create a data asset. Both preview
@@ -46,11 +79,23 @@ For Epic Launcher UE 5.4.4 on Windows, download the prebuilt plugin and MCP serv
 
 Project content plugins use their Unreal mount names. For example, list Blueprints with `blueprint_list` and `path: "/ShooterCore/Experiences"`, then use a returned `/ShooterCore/...` package with `blueprint_inspect` and `blueprint_apply`. Enabled Game Feature plugins are mounted automatically.
 
+### Use an open editor on Win64
+
+With protocol 37, start Unreal Editor with `-UAssetAgentLive` or set
+`LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini`
+and restart Unreal. The same MCP calls now inspect Blueprint graphs and components
+in memory and can publish imports, level edits, maintenance, Control Rig and
+other asset changes while the editor stays open. Use the [motion tools](docs/protocol.md#animation-and-sequencer)
+to create clips from sparse poses, key rigs, bake animations, edit Sequencer cameras
+and review PNG previews. Use a single
+editor in a trusted local workspace. Save unsaved work on the target before editing.
+See [live editor behavior and limitations](docs/protocol.md#working-with-unreal-editor-open-on-win64).
+
 ### Building from source
 
 Requires UE **5.4**, Python **3.9+**, and Unreal's C++ toolchain (on Windows,
 Visual Studio 2022 with the Unreal/C++ workload and Windows SDK). No pip packages.
-Close the target project's Unreal Editor before installing or editing assets. Read-only queries can run while it is open.
+Close the target project's Unreal Editor before installation. Read-only queries can run while it is open.
 
 From this repository in PowerShell:
 
@@ -146,8 +191,9 @@ global options before the subcommand.
 
 For existing assets, use `inspect`'s revision as `expected_revision` in your edit
 request. Read [docs/protocol.md](docs/protocol.md) for examples and the operation
-reference. A client serializes requests per project. Close the editor throughout mutation batches, including previews. Each request starts Unreal; batching edits avoids
-repeated startup costs. This version does not edit live inside an open editor.
+reference. A client serializes requests per project. Live Blueprint previews and
+edits still launch a commandlet to isolate compilation. Batch operations to reduce
+startup costs. Enable LiveEditor for writes while Unreal is open.
 
 ## Connect an MCP-capable agent
 
@@ -167,7 +213,7 @@ without overwriting it. Use `--config <path>` to select another config file, or
 merge the example manually. Restart Codex and check `/mcp`, then ask it to read
 `blueprint_protocol`. The config sets a 30-minute Unreal timeout and a longer
 Codex tool timeout for project-wide compile checks. No separate MCP server or
-pip package is needed. Queries read the saved packages. Close Unreal for edits.
+pip package is needed. Most queries read saved packages. Live Blueprint inspection reads editor memory.
 
 Codex configuration fields follow the [official MCP configuration documentation](https://developers.openai.com/codex/mcp/).
 
@@ -176,9 +222,10 @@ configuration, replacing the project, engine and Python paths. Keep this repo
 alongside the plugin; the Python server reads its bundled protocol document.
 
 The server exposes `blueprint_protocol`, `blueprint_list`, `blueprint_compile`,
+`blueprint_import_static_mesh`, `blueprint_import_skeletal_mesh`, `blueprint_import_texture`,
 `blueprint_inspect`, `blueprint_components`, `blueprint_redirectors`,
 `blueprint_functions`, `blueprint_create`, `blueprint_apply`, `blueprint_delete_asset`,
-`blueprint_fixup_redirectors`, `blueprint_material_inspect`, `blueprint_material_apply`,
+`blueprint_fixup_redirectors`, `blueprint_material_create`, `blueprint_material_inspect`, `blueprint_material_apply`,
 `blueprint_level_inspect`, `blueprint_level_apply`, `blueprint_references`,
 `blueprint_find_path`, and `blueprint_replace_references`. It uses stdio;
 it does not open a network listener. Set the agent's tool timeout high enough

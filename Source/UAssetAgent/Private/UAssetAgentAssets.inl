@@ -37,6 +37,9 @@ static UObject* CreateReflectedAsset(const FString& Package, const FJson& Reques
     throw FFailure{TEXT("No headless asset factory for class: ") + ClassPath};
 }
 
+static void SaveStandaloneAsset(UObject* Asset, const FString& Package, const FString& Filename,
+    const FString& Before, const FJson& Response);
+
 static void ReflectedAssetAction(const FString& Action, const FJson& Request, const FJson& Response)
 {
     const FString Package = PackagePath(Request);
@@ -60,6 +63,9 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
     Require(Asset && Asset->IsAsset() && Asset->GetOutermost()->GetName() == Package &&
         !Asset->IsA<UBlueprint>() && !Asset->IsA<UObjectRedirector>() && !Asset->IsA<UWorld>(),
         TEXT("Expected a standalone non-Blueprint asset"));
+    if (!Inspect && !Create && Array(Request, TEXT("operations")).ContainsByPredicate([](const TSharedPtr<FJsonValue>& Value)
+        { return IsTypeDefinitionOperation(String(AsObject(Value), TEXT("op"))); }))
+    { EditTypeDefinitionAction(Asset, Request, Response); return; }
     IUAssetAgentNiagara* Niagara = nullptr;
     if (const UClass* System = FindObject<UClass>(nullptr, TEXT("/Script/Niagara.NiagaraSystem")); System && Asset->IsA(System))
     {
@@ -70,6 +76,9 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
     {
         Response->SetStringField(TEXT("class"), Asset->GetClass()->GetPathName());
         if (Niagara) { Niagara->Describe(Asset, *Response); }
+        if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset)) { DescribeStaticMesh(Mesh, Response); }
+        if (USkeletalMesh* Mesh = Cast<USkeletalMesh>(Asset)) { DescribeSkeletalMesh(Mesh, Response); }
+        if (UTexture2D* Texture = Cast<UTexture2D>(Asset)) { DescribeTexture(Texture, Response); }
         if (UAnimSequence* Sequence = Cast<UAnimSequence>(Asset)) { DescribeSequence(Sequence, Response); }
         if (UAnimMontage* Montage = Cast<UAnimMontage>(Asset))
         {
@@ -93,6 +102,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         }
         if (IsInputMappingContext(Asset)) { FContextBindings(Asset).Describe(Response); }
         Response->SetObjectField(TEXT("properties"), DescribeEditableProperties(Asset));
+        DescribeTypeDefinition(Asset, Response);
         FJson Slots = DescribeOwnedSlots(Asset);
         if (!Slots->Values.IsEmpty()) { Response->SetObjectField(TEXT("subobjects"), Slots); }
     };
@@ -144,6 +154,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             }
             CompileNiagara = true;
         }
+        else if (Kind == TEXT("set_material_slot")) { SetMaterialSlot(Asset, Op); }
         else if (Kind == TEXT("add_input_binding") || Kind == TEXT("edit_input_binding") || Kind == TEXT("remove_input_binding"))
         { FContextBindings(Asset).Edit(Op); }
         else if (Kind == TEXT("add_table_row") || Kind == TEXT("patch_table_row"))
@@ -165,7 +176,13 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
     }
     Describe();
     if (DryRun) { return; }
-    if (Create)
+    SaveStandaloneAsset(Asset, Package, Filename, Before, Response);
+}
+
+static void SaveStandaloneAsset(UObject* Asset, const FString& Package, const FString& Filename,
+    const FString& Before, const FJson& Response)
+{
+    if (Before.IsEmpty())
     {
         Require(!FPackageName::DoesPackageExist(Package), TEXT("Target appeared during request"));
         Require(IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true), TEXT("Cannot create asset directory"));
@@ -180,6 +197,12 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
     }
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;
+    if (!WorkerStage.IsEmpty())
+    {
+        Response->SetStringField(TEXT("revision"), StageWrite(Response, Package, Filename, Before, FString(),
+            Asset->GetOutermost(), Asset));
+        return;
+    }
     Response->SetBoolField(TEXT("save_attempted"), true);
     Require(UPackage::SavePackage(Asset->GetOutermost(), Asset, *Filename, Save), TEXT("Could not save asset"));
     Response->SetBoolField(TEXT("saved"), true);

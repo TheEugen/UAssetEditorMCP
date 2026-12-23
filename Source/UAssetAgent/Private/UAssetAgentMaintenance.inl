@@ -171,6 +171,12 @@ static void Maintenance(const FJson& Request, const FJson& Response)
         Scan.RequireComplete();
         UObject* Asset = LoadExactAsset(Package);
         if (DryRun) { return; }
+        if (!WorkerStage.IsEmpty())
+        {
+            Require(Refs.IsEmpty() && Request->HasField(TEXT("expected_revision")), TEXT("Live deletion needs a revision and no referencers"));
+            StageWrite(Response, Package, Filename, Before);
+            return;
+        }
         BackupMaintenance({{Package, Before}}, Response);
         Require(Revision(Filename) == Before, TEXT("Asset changed before deletion"));
         Response->SetBoolField(TEXT("save_attempted"), true);
@@ -250,6 +256,19 @@ static void Maintenance(const FJson& Request, const FJson& Response)
     { if (UBlueprint* BP = Cast<UBlueprint>(Asset)) { Require(Compile(BP, Response), TEXT("Referencing Blueprint failed compilation: ") + BP->GetPathName()); } }
     Response->SetNumberField(TEXT("packages_to_save"), Packages.Num());
     if (DryRun || Redirectors.IsEmpty()) { return; }
+    if (!WorkerStage.IsEmpty())
+    {
+        Require(Request->HasField(TEXT("expected_revisions")), TEXT("Live fixup requires preview revisions"));
+        for (UObject* Asset : Assets)
+        {
+            const FString Name = Asset->GetOutermost()->GetName();
+            StageWrite(Response, Name, AssetFilename(Name), Revisions[Name], FString(), Asset->GetOutermost(), Asset);
+        }
+        for (FName Name : RedirectorPackages)
+        { StageWrite(Response, Name.ToString(), AssetFilename(Name.ToString()), Revisions[Name.ToString()]); }
+        Response->SetNumberField(TEXT("deleted_redirectors"), Redirectors.Num());
+        return;
+    }
     BackupMaintenance(Revisions, Response);
     Response->SetBoolField(TEXT("save_attempted"), true);
     TArray<FString> SavedFiles;

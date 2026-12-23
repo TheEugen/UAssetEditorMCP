@@ -16,10 +16,18 @@ import sys
 import time
 import uuid
 
-VERSION = "2.0.0"
+VERSION = "2.2.1"
+PROTOCOL_VERSION = 37
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
-DISK_QUERIES = frozenset({"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
+MOTION_READ = {"animation_inspect_skeleton", "animation_inspect_controls", "animation_preview",
+               "animation_validate", "animation_capture_frames", "sequence_inspect"}
+MOTION_WRITE = {"animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
+                "sequence_create", "sequence_apply"}
+LIVE_BATCH = MOTION_WRITE | {"asset_apply", "asset_create", "material_apply", "material_create", "level_apply", "delete_asset",
+                             "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
+                             "import_static_mesh", "import_skeletal_mesh", "import_texture"}
+DISK_QUERIES = frozenset(MOTION_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
                           "find_path", "diff", "asset_inspect", "material_inspect", "level_inspect", "compile"})
 
 
@@ -43,14 +51,153 @@ def is_project_package_path(path, *, allow_root=False):
             and not any(c in "\\:*?\"<>|' ,.&!~@#" or ord(c) < 32 for c in path))
 
 
+IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_texture"}
+MESH_FLAGS = ("convert_scene", "force_front_x", "auto_collision", "nanite", "lightmap_uvs")
+NORMAL_METHODS = ("import", "compute", "import_tangents")
+TEXTURE_KINDS = ("color", "normal", "masks")
+
+
+def validate_import(request):
+    skeletal = request["action"] == "import_skeletal_mesh"
+    mesh = skeletal or request["action"] == "import_static_mesh"
+    source = request.get("source")
+    suffix = ".fbx" if mesh else ".png"
+    if not isinstance(source, str) or not source.lower().endswith(suffix) or "\0" in source:
+        raise AgentError("source must be a " + suffix + " file under a configured import root")
+    if "source_sha256" in request:
+        digest = request["source_sha256"]
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
+            raise AgentError("source_sha256 must contain 64 hexadecimal digits")
+    for key in ("replace", "combine_meshes" if mesh else "flip_green"):
+        if key in request and not isinstance(request[key], bool):
+            raise AgentError(key + " must be a boolean")
+    single, multiple = "expected_revision" in request, "expected_revisions" in request
+    if (single and multiple) or request.get("replace", False) != (single or multiple):
+        raise AgentError("Replacement requires replace:true and exactly one revision or revision map")
+    if not mesh:
+        if "lods" in request or "lod_screen_sizes" in request:
+            raise AgentError("LOD options require a static mesh")
+        if request.get("kind") not in TEXTURE_KINDS:
+            raise AgentError("kind must be color, normal or masks")
+        if request.get("flip_green") and request["kind"] != "normal":
+            raise AgentError("flip_green requires a normal map")
+        return
+    if skeletal:
+        if {"destination", "combine_meshes", "expected_revisions", "lods", "lod_screen_sizes"} & request.keys():
+            raise AgentError("Skeletal import takes one asset path, without static mesh options")
+        if "skeleton" in request and not is_project_package_path(request["skeleton"]):
+            raise AgentError("skeleton must be a project package path")
+        if not isinstance(request.get("create_physics_asset", False), bool):
+            raise AgentError("create_physics_asset must be a boolean")
+    elif not is_project_package_path(request.get("destination"), allow_root=True):
+        raise AgentError("destination must be a project content folder")
+    if "lods" in request and request["lods"] != "from_file":
+        raise AgentError("lods must be from_file")
+    if "lod_screen_sizes" in request:
+        sizes = request["lod_screen_sizes"]
+        if "lods" not in request or not isinstance(sizes, list) or not 1 <= len(sizes) <= 8 or any(
+                type(value) not in (int, float) or not 0 <= value <= 1 for value in sizes
+        ) or any(a <= b for a, b in zip(sizes, sizes[1:])):
+            raise AgentError("lod_screen_sizes requires lods: from_file and 1-8 strictly decreasing numbers in [0, 1]")
+    options = request.get("options", {})
+    flags = ("convert_scene", "force_front_x") if skeletal else MESH_FLAGS
+    if not isinstance(options, dict) or set(options).difference(flags, ("uniform_scale", "normals")):
+        raise AgentError("Invalid mesh options")
+    if any(key in options and not isinstance(options[key], bool) for key in MESH_FLAGS):
+        raise AgentError("Mesh flags must be booleans")
+    scale = options.get("uniform_scale", 1)
+    if type(scale) not in (int, float) or not 1.17549436e-38 <= scale <= 3.40282346e38:
+        raise AgentError("uniform_scale must be a positive finite float")
+    if options.get("normals", "import") not in NORMAL_METHODS:
+        raise AgentError("Invalid normal import method")
+    materials = request.get("materials", {})
+    if not isinstance(materials, dict) or any(
+            not isinstance(slot, str) or not slot or not isinstance(path, str) or not path.startswith("/")
+            for slot, path in materials.items()):
+        raise AgentError("materials must map slot names to material package paths")
+
+
+MATERIAL_NODES = ("scalar", "vector", "texture", "add", "multiply", "lerp", "one_minus", "static_switch")
+MATERIAL_OUTPUTS = ("base_color", "metallic", "specular", "roughness", "normal", "ambient_occlusion",
+                    "emissive", "opacity_mask", "opacity")
+
+
+def validate_material_create(request):
+    if not is_project_package_path(request.get("asset")) or "expected_revision" in request:
+        raise AgentError("material_create requires a new project package")
+    if request.get("blend_mode", "opaque") not in ("opaque", "masked", "translucent"):
+        raise AgentError("Unknown blend_mode")
+    for key in ("two_sided", "skeletal_mesh"):
+        if key in request and not isinstance(request[key], bool):
+            raise AgentError(key + " must be a boolean")
+    nodes, outputs = request.get("nodes"), request.get("outputs")
+    if not isinstance(nodes, list) or not 1 <= len(nodes) <= 256:
+        raise AgentError("Supply 1-256 material nodes")
+    if not isinstance(outputs, dict) or not outputs or set(outputs).difference(MATERIAL_OUTPUTS):
+        raise AgentError("Supply valid material outputs")
+    built = {}
+
+    def check_link(link):
+        if not isinstance(link, str):
+            raise AgentError("Material connections require node identifiers")
+        node_id, dot, channel = link.partition(".")
+        node_id = node_id.casefold()
+        if node_id not in built or dot and (channel not in ("r", "g", "b", "a") or built[node_id] not in ("texture", "vector")):
+            raise AgentError("Invalid material connection: " + link)
+
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") not in MATERIAL_NODES:
+            raise AgentError("Unknown material node")
+        key, kind = node.get("id"), node["type"]
+        if not isinstance(key, str) or not key.isidentifier() or len(key) > 128 or key.casefold() == "none" or key.casefold() in built:
+            raise AgentError("Supply a unique node identifier")
+        if kind in ("multiply", "add", "static_switch", "lerp"):
+            check_link(node.get("a"))
+            check_link(node.get("b"))
+        if kind == "lerp":
+            check_link(node.get("alpha"))
+        if kind == "one_minus":
+            check_link(node.get("input"))
+        if kind == "texture" and not isinstance(node.get("texture"), str):
+            raise AgentError("Supply a texture package")
+        value = node.get("value")
+        if kind == "static_switch" and not isinstance(value, bool):
+            raise AgentError("Static switch requires a boolean value")
+        if kind in ("scalar", "vector"):
+            values = [value] if kind == "scalar" else value
+            if not isinstance(values, list) or len(values) != (1 if kind == "scalar" else 4) or any(
+                    type(v) not in (int, float) or not abs(v) <= 3.40282346e38 for v in values):
+                raise AgentError("Expected finite scalar or RGBA parameter")
+        built[key.casefold()] = kind
+    for link in outputs.values():
+        check_link(link)
+
+
 def validate_request(request):
     if not isinstance(request, dict):
         raise AgentError("Request must be a JSON object")
     action = request.get("action")
     if "repair" in request and (action != "apply" or not isinstance(request["repair"], bool)):
         raise AgentError("repair must be a boolean on apply")
-    if not isinstance(action, str) or action not in {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
+    if not isinstance(action, str) or action not in IMPORT_ACTIONS | MOTION_READ | MOTION_WRITE | {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "material_create", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
         raise AgentError("Unknown action; read blueprint_protocol for supported actions")
+    if action in {"sequence_apply", "sequence_create"}:
+        operations = request.get("operations")
+        if not isinstance(operations, list) or len(operations) > 1000 or any(
+                not isinstance(op, dict) or not isinstance(op.get("op"), str) for op in operations):
+            raise AgentError("Supply at most 1000 sequence operations")
+        if any(op["op"] == "bind_actor" for op in operations) and not request.get("level"):
+            raise AgentError("Supply the saved level for bind_actor")
+    if action in MOTION_WRITE and not is_project_package_path(request.get("asset")):
+        raise AgentError("Motion writes require a project asset path")
+    if action in MOTION_READ and not isinstance(request.get("asset"), str):
+        raise AgentError("Motion queries require an asset path")
+    if action in {"sequence_apply", "animation_set_bone_keys"} and "expected_revision" not in request:
+        raise AgentError("Inspect first for expected_revision")
+    if action in IMPORT_ACTIONS:
+        validate_import(request)
+    if action == "material_create":
+        validate_material_create(request)
     if action == "diff":
         for key in ("a", "b"):
             source = request.get(key)
@@ -90,7 +237,7 @@ def validate_request(request):
             action not in {"inspect", "apply", "create"} or mode not in ("summary", "full") or
             not isinstance(request["include_components"], bool)):
         raise AgentError("include_components must be a boolean and requires summary or full")
-    if action in {"table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
+    if action in {"import_texture", "import_skeletal_mesh", "table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
         asset = request.get("asset", "")
         if not is_project_package_path(asset):
             raise AgentError("asset must be a package path such as /Game/Folder/Asset or /PluginName/Folder/Asset")
@@ -153,8 +300,8 @@ def validate_request(request):
             raise AgentError("Animation creation requires skeleton or template:true")
     if "expected_revisions" in request:
         revisions = request["expected_revisions"]
-        if action not in {"fixup_redirectors", "replace_references", "move_asset"} or not isinstance(revisions, dict):
-            raise AgentError("expected_revisions must be a fixup_redirectors, replace_references or move_asset revision map")
+        if action not in {"fixup_redirectors", "replace_references", "move_asset", "asset_apply", "import_static_mesh"} or not isinstance(revisions, dict):
+            raise AgentError("expected_revisions requires a supported multi-package edit action and a revision map")
         for asset, revision in revisions.items():
             validate_request({"action": "inspect", "asset": asset, "expected_revision": revision})
     if action in {"material_apply", "level_apply", "asset_apply"} or "expected_revision" in request:
@@ -229,18 +376,72 @@ def editor_processes():
     return result
 
 
-def require_editor_closed(project):
+def project_editors(project):
     try:
         processes = editor_processes()
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         raise AgentError("Cannot verify whether Unreal Editor is closed: " + str(exc)) from exc
+    matches = []
     for pid, command in processes:
         normalized = command.replace("\\", "/").casefold()
         # Bare project names are accepted by Unreal, too. Missing/ambiguous command
         # lines cannot establish that the process belongs to a different project.
         if (not normalized or project.name.casefold() in normalized or
                 ".uproject" not in normalized):
-            raise AgentError(f"Close Unreal Editor for this project before running edits (PID {pid})")
+            matches.append(pid)
+    return matches
+
+
+def require_editor_closed(project):
+    matches = project_editors(project)
+    if matches:
+        raise AgentError(f"Close Unreal Editor for this operation (PID {matches[0]}). "
+                         "For live edits enable LiveEditor in the project.")
+
+
+def live_inbox(project, saved):
+    root = saved / "Live"
+    if not root.is_dir():
+        return None
+    matches = project_editors(project)
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise AgentError("Multiple or ambiguous Unreal Editor sessions. Cannot select a live editor.")
+    marker = root / f"{matches[0]}.session"
+    if not marker.is_file():
+        return None
+    session = marker.read_text(encoding="utf-8-sig")
+    if len(session) != 32 or any(c not in "0123456789abcdef" for c in session) or not (root / session).is_dir():
+        raise AgentError("Invalid live editor session. Restart the editor.")
+    return root / session
+
+
+def live_exchange(inbox, fields, timeout):
+    token = uuid.uuid4().hex
+    pending = inbox / "pending.json"
+    result = inbox / (token + ".json")
+    temp = inbox / (token + ".tmp")
+    if pending.exists() or (inbox / "claimed.json").exists():
+        raise AgentError("Editor is still handling a live request. Inspect before retrying.")
+    payload = dict(fields, id=token, expires=time.time() + timeout)
+    temp.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    temp.rename(pending)
+    deadline = time.monotonic() + timeout
+    while not result.is_file():
+        if time.monotonic() >= deadline:
+            try:
+                pending.unlink()
+            except FileNotFoundError:
+                raise AgentError("Editor claimed the request but timed out. Save state unknown. Inspect before retrying.")
+            raise AgentError("Editor did not accept the request before timeout. No changes made.")
+        time.sleep(.05)
+    response = read_json(result.read_text(encoding="utf-8-sig"))
+    result.unlink()
+    if (not isinstance(response, dict) or type(response.get("ok")) is not bool
+            or not response.get("live_editor") or response.get("protocol_version") != PROTOCOL_VERSION):
+        raise AgentError("Unexpected editor response. Inspect before retrying.")
+    return response
 
 
 def find_editor(engine):
@@ -282,46 +483,119 @@ class Client:
     def execute(self, request):
         validate_request(request)
         with project_lock(self.saved / "project.lock", self.lock_timeout):
-            disk_query = request["action"] in DISK_QUERIES
-            if not disk_query:
+            action = request["action"]
+            if action in LIVE_BATCH | {"inspect", "components", "apply", "create"}:
+                inbox = live_inbox(self.project, self.saved)
+                if inbox:
+                    return self._live(request, inbox)
+            if action not in DISK_QUERIES:
                 require_editor_closed(self.project)
-            run_dir = self.saved / "Runs" / uuid.uuid4().hex
-            run_dir.mkdir(parents=True)
-            request_path = run_dir / "request.json"
-            response_path = run_dir / "response.json"
-            log_path = run_dir / "unreal.log"
-            request_path.write_text(json.dumps(request, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-            command = [str(self.editor), str(self.project), "-run=UAssetAgent",
-                       f"-Request={request_path}", f"-Response={response_path}",
-                       "-unattended", "-nop4", "-NullRHI", "-nosound", "-nosplash",
-                       "-UTF8Output", f"-abslog={log_path}"]
-            try:
-                with (run_dir / "process.log").open("wb") as output:
-                    result = subprocess.run(command, cwd=self.project.parent, stdout=output,
-                                            stderr=subprocess.STDOUT, timeout=self.timeout,
-                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-            except subprocess.TimeoutExpired as exc:
-                raise AgentError(f"Unreal timed out. Inspect the asset and logs before retrying; save state is unknown. Logs: {run_dir}") from exc
-            except OSError as exc:
-                raise AgentError(f"Cannot launch Unreal: {exc}. Logs: {run_dir}") from exc
-            if not response_path.is_file():
-                raise AgentError(f"Unreal exited with code {result.returncode} without a response. Build/enable UAssetAgent and inspect {run_dir}")
-            try:
-                response = read_json(response_path.read_text(encoding="utf-8-sig"))
-            except (ValueError, UnicodeError) as exc:
-                raise AgentError(f"Invalid commandlet response. Logs: {run_dir}") from exc
-            if not isinstance(response, dict) or not isinstance(response.get("ok"), bool):
-                raise AgentError(f"Malformed commandlet response. Logs: {run_dir}")
-            response["logs"] = str(run_dir)
-            response["process_exit_code"] = result.returncode
-            if disk_query:
-                response["may_not_see_unsaved_editor_changes"] = True
-            if result.returncode != 0 and response["ok"]:
-                response.update(ok=False, error=f"Unreal exited with code {result.returncode} after writing a response; inspect saved state before retrying")
-            if request["action"] == "diff" and response["ok"]:
-                response["changes"] = compare_blueprints(response.pop("a"), response.pop("b"), request.get("normalize_paths", {}))
-                response["identical"] = not response["changes"]
+            return self._commandlet(request)
+
+    def _live(self, request, inbox):
+        action = request["action"]
+        if action in {"inspect", "components"}:
+            return live_exchange(inbox, request, self.timeout)
+        if action in LIVE_BATCH:
+            ready = live_exchange(inbox, {"action": "live_check"}, self.timeout)
+            if not ready["ok"]:
+                return ready
+            response = self._commandlet(dict(request, action="stage_" + action))
+            response["live_editor"] = True
+            if not response["ok"] or response.get("dry_run"):
+                return response
+            if response.get("saved") or response.get("protocol_version") != PROTOCOL_VERSION:
+                raise AgentError("Unexpected live worker response. Inspect before retrying.")
+            if not response.get("staged"):
+                if action in {"replace_references", "fixup_redirectors", "level_apply"}:
+                    return response
+                raise AgentError("Worker produced no live publication plan")
+            if live_inbox(self.project, self.saved) != inbox:
+                raise AgentError("Editor session changed. Nothing published.")
+            publication = live_exchange(inbox, dict(action="live_publish", stage=Path(response["logs"]).name), self.timeout)
+            if not publication.get("saved"):
+                response.pop("revision", None)
+                response.pop("deleted_redirectors", None)
+                for mesh in response.get("meshes", []):
+                    mesh.pop("revision", None)
+            if publication.get("saved") and action in {"replace_references", "move_asset"}:
+                response["changed_packages"] = list(response["staged"])
+            if publication.get("saved") and action == "fixup_redirectors":
+                response["saved_assets"] = [name for name, change in response["staged"].items() if change["after"]]
+            response.update(publication)
             return response
+        target = dict(action=action, asset=request["asset"])
+        if action == "apply":
+            if "expected_revision" not in request:
+                raise AgentError("Live edits require expected_revision from inspection")
+            target["expected_revision"] = request["expected_revision"]
+        ready = live_exchange(inbox, target, self.timeout)
+        if not ready["ok"]:
+            return ready
+        response = self._commandlet(dict(request, action="stage_" + action))
+        response["live_editor"] = True
+        if not response["ok"] or response.get("dry_run"):
+            return response
+        if response.get("saved") or not response.get("staged_revision"):
+            raise AgentError("Unexpected staging response. Inspect before retrying.")
+        if live_inbox(self.project, self.saved) != inbox:
+            raise AgentError("Editor session changed. Staged Blueprint was not published.")
+        target.update(stage=Path(response["logs"]).name, staged_revision=response.pop("staged_revision"))
+        response.update(live_exchange(inbox, target, self.timeout))
+        return response
+
+    def _commandlet(self, request):
+        disk_query = request["action"] in DISK_QUERIES
+        run_dir = self.saved / "Runs" / uuid.uuid4().hex
+        run_dir.mkdir(parents=True)
+        request_path = run_dir / "request.json"
+        response_path = run_dir / "response.json"
+        log_path = run_dir / "unreal.log"
+        request_path.write_text(json.dumps(request, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        command = [str(self.editor), str(self.project), "-run=UAssetAgent",
+                   f"-Request={request_path}", f"-Response={response_path}",
+                   "-unattended", "-nop4", "-NullRHI", "-nosound", "-nosplash",
+                   "-UTF8Output", f"-abslog={log_path}"]
+        action = request["action"].removeprefix("stage_")
+        mesh_capture = action == "animation_capture_frames" and request.get("mesh")
+        rig_keys = action in {"sequence_create", "sequence_apply"} and any(
+            isinstance(op, dict) and op.get("op") == "control_keys" for op in request.get("operations", []))
+        bind_level = action in {"sequence_create", "sequence_apply"} and request.get("level")
+        if rig_keys or bind_level or action == "animation_bake_control_rig":
+            command[2:5] = [f"-UAssetMotionWorker={run_dir.name}", "-RenderOffscreen",
+                            "-NoCompile", "-NoCompileEditor", "-NoLiveCoding", "-NoHotReloadFromIDE",
+                            "-NoEditorAnalytics", "-NoAssetRegistryCache"]
+        try:
+            with (run_dir / "process.log").open("wb") as output:
+                result = subprocess.run(command, cwd=self.project.parent, stdout=output,
+                                        stderr=subprocess.STDOUT, timeout=self.timeout,
+                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+        except subprocess.TimeoutExpired as exc:
+            if mesh_capture:
+                raise AgentError(f"Mesh rendering timed out. Omit mesh for skeletal capture. Logs: {run_dir}") from exc
+            raise AgentError(f"Unreal timed out. Inspect the asset and logs before retrying; save state is unknown. Logs: {run_dir}") from exc
+        except OSError as exc:
+            raise AgentError(f"Cannot launch Unreal: {exc}. Logs: {run_dir}") from exc
+        if not response_path.is_file():
+            if mesh_capture:
+                raise AgentError(f"Mesh rendering unavailable. Omit mesh for skeletal capture. Inspect {run_dir}")
+            raise AgentError(f"Unreal exited with code {result.returncode} without a response. Build/enable UAssetAgent and inspect {run_dir}")
+        try:
+            response = read_json(response_path.read_text(encoding="utf-8-sig"))
+        except (ValueError, UnicodeError) as exc:
+            raise AgentError(f"Invalid commandlet response. Logs: {run_dir}") from exc
+        if not isinstance(response, dict) or not isinstance(response.get("ok"), bool):
+            raise AgentError(f"Malformed commandlet response. Logs: {run_dir}")
+        response["logs"] = str(run_dir)
+        response["process_exit_code"] = result.returncode
+        if disk_query:
+            response["may_not_see_unsaved_editor_changes"] = True
+        if result.returncode != 0 and response["ok"]:
+            response.update(ok=False, error=f"Unreal exited with code {result.returncode} after writing a response; inspect saved state before retrying")
+        if request["action"] == "diff" and response["ok"]:
+            response["changes"] = compare_blueprints(response.pop("a"), response.pop("b"), request.get("normalize_paths", {}))
+            response["identical"] = not response["changes"]
+        return response
 
 
 def install_plugin(project, source=ROOT, update=False):
@@ -375,7 +649,38 @@ def tool_definitions():
         "graph": {"type": "string", "description": "Required with response_mode graph: exact graph name or object path from a summary."},
         "include_components": {"type": "boolean", "default": True, "description": "Set false to omit components from full or summary."}}
     definitions = []
+    import_fields = {
+        "source": {"type": "string", "description": "Absolute file under a configured import root."},
+        "source_sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
+        "replace": {"type": "boolean", "default": False},
+        "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "dry_run": {"type": "boolean", "default": True}}
+    mesh_options = {key: {"type": "boolean", "default": key == "convert_scene"} for key in MESH_FLAGS}
+    mesh_options.update(uniform_scale={"type": "number", "minimum": 1.17549436e-38, "maximum": 3.40282346e38, "default": 1},
+                        normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
     specs = [
+        ("blueprint_import_skeletal_mesh", "Import one skinned FBX to a mesh package. Reuse a compatible skeleton or generate one, optionally create physics bodies. Preview before saving.",
+         {**import_fields, "asset": asset, "skeleton": asset,
+          "create_physics_asset": {"type": "boolean", "default": False},
+          "materials": {"type": "object", "additionalProperties": {"type": "string"}},
+          "options": {"type": "object", "additionalProperties": False,
+                      "properties": {k: mesh_options[k] for k in ("uniform_scale", "normals", "convert_scene", "force_front_x")}}},
+         ["source", "asset"]),
+        ("blueprint_import_static_mesh", "Import FBX static meshes. Preview bounds, slots, UVs and collision before saving. Supply revisions to replace.",
+         {**import_fields, "destination": {"type": "string", "description": "Project package folder"},
+          "combine_meshes": {"type": "boolean", "default": True},
+          "lods": {"type": "string", "enum": ["from_file"],
+                   "description": "Import each FBX LodGroup as one mesh named after the group. Omit for legacy import."},
+          "lod_screen_sizes": {"type": "array", "minItems": 1, "maxItems": 8,
+                               "items": {"type": "number", "minimum": 0, "maximum": 1},
+                               "description": "With lods: from_file, one strictly decreasing value per LOD. Defaults to automatic."},
+          "options": {"type": "object", "properties": mesh_options, "additionalProperties": False},
+          "materials": {"type": "object", "additionalProperties": {"type": "string"}},
+          "expected_revisions": {"type": "object", "additionalProperties": import_fields["expected_revision"]}},
+         ["source", "destination"]),
+        ("blueprint_import_texture", "Import a PNG as color, DirectX normal or packed masks. Defaults to a dry run.",
+         {**import_fields, "asset": asset, "kind": {"type": "string", "enum": list(TEXTURE_KINDS)},
+          "flip_green": {"type": "boolean", "default": False}}, ["source", "asset", "kind"]),
         ("blueprint_table_inspect", "Inspect DataTable row schema and names, or read one named row. Use add_table_row or patch_table_row in blueprint_asset_apply.",
          {"asset": asset, "row": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
           "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, ["asset"]),
@@ -387,12 +692,13 @@ def tool_definitions():
          {"path": {"type": "string"}, "name": {"type": "string"}, "class": {"type": "string"}, "native_parent": {"type": "string"},
           "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, []),
         ("blueprint_list", "List Blueprints under a /Game or project plugin folder, e.g. /ShooterCore. Defaults to /Game.", {"path": {"type": "string"}}, []),
-        ("blueprint_diff", "Compare two Blueprint packages or MCP backups, matching nodes by GUID. Includes variables, class defaults, components, pins and links.",
+        ("blueprint_diff", "Compare two Blueprint packages or MCP backups. Includes K2 nodes by GUID, variables, class defaults, components, pins, links, Control Rig model graphs and initial hierarchy transforms.",
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
-        ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset's class, editable properties, owned subobjects and revision.",
+        ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset, including mesh dimensions, collision, material slots, texture settings, editable properties and revision.",
          {"asset": asset}, ["asset"]),
-        ("blueprint_asset_apply", "Edit reflected properties, structured array entries, Enhanced Input bindings and owned subobjects on a non-Blueprint asset. Defaults to a dry run. Read blueprint_protocol for operations.",
+        ("blueprint_asset_apply", "Set static or skeletal mesh material slots by name or index. Edit enums, structs, properties, array entries, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+          "expected_revisions": {"type": "object", "description": "Enum/struct saves with consumers require the revisions map returned by preview.", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),
         ("blueprint_asset_create", "Create a concrete data asset or an asset with a compatible headless factory, including initial properties and owned subobjects. Defaults to a dry run.",
@@ -401,7 +707,19 @@ def tool_definitions():
                       "required": ["sequence"], "additionalProperties": False},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "dry_run": {"type": "boolean", "default": True}}, ["asset", "class"]),
-        ("blueprint_material_inspect", "Inspect a Material Instance Constant, its parent and its scalar, vector, texture and static switch parameters.", {"asset": asset}, ["asset"]),
+        ("blueprint_material_create", "Create and compile a new master material. Wire earlier node IDs or channels like ORM.g to inputs and outputs. Read blueprint_protocol for node fields.",
+         {"asset": asset, "dry_run": {"type": "boolean", "default": True},
+          "blend_mode": {"type": "string", "enum": ["opaque", "masked", "translucent"], "default": "opaque"},
+          "two_sided": {"type": "boolean", "default": False}, "skeletal_mesh": {"type": "boolean", "default": True},
+          "nodes": {"type": "array", "minItems": 1, "maxItems": 256, "items": {
+              "type": "object", "required": ["id", "type"], "additionalProperties": False,
+              "properties": {"type": {"type": "string", "enum": list(MATERIAL_NODES)},
+                             "value": {"oneOf": [{"type": "number"}, {"type": "boolean"},
+                                                 {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}]},
+                             **{k: {"type": "string"} for k in ("id", "name", "a", "b", "input", "alpha", "texture")}}}},
+          "outputs": {"type": "object", "minProperties": 1, "additionalProperties": False,
+                      "properties": {k: {"type": "string"} for k in MATERIAL_OUTPUTS}}}, ["asset", "nodes", "outputs"]),
+        ("blueprint_material_inspect", "Inspect a master material graph and its output connections or a Material Instance Constant and its parameters.", {"asset": asset}, ["asset"]),
         ("blueprint_material_apply", "Apply Material Instance Constant parameter overrides or change its parent. Defaults to a dry run. Read blueprint_protocol for operations.", {
             "asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
             "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
@@ -440,10 +758,10 @@ def tool_definitions():
          {"asset": asset}, ["asset"]),
         ("blueprint_compile", "Compile one Blueprint or recursively compile a folder in one Unreal process, without saving. Returns counts and only failures with diagnostics. Includes Blueprint subclasses. Reads the saved packages; allow a long timeout for /Game.",
          {"path": {"type": "string", "default": "/Game", "description": "Blueprint package or recursive folder under /Game or a project plugin mount. Defaults to the /Game tree."}}, []),
-        ("blueprint_inspect", "Inspect normal, Animation, Widget, Interface, Macro Library, Function Library or Lyra experience and item-definition Blueprints: graphs, pose links, animation bindings, widget trees, class defaults, owned subobjects and revision. summary omits nodes and pins; graph selects one graph.", {"asset": asset}, ["asset"]),
+        ("blueprint_inspect", "Inspect K2, Gameplay Ability, Editor Utility, Control Rig, Animation, Widget, Interface, Macro Library, Function Library or Lyra experience and item-definition Blueprints: graphs, pose links, animation bindings, widget trees, class defaults, owned subobjects and revision. summary omits nodes and pins; graph selects one graph.", {"asset": asset}, ["asset"]),
         ("blueprint_functions", "Discover callable functions and parameter types on a class, e.g. /Script/Engine.KismetSystemLibrary.",
          {"class": {"type": "string"}, "search": {"type": "string"}}, ["class"]),
-        ("blueprint_apply", "Edit and compile a Blueprint. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra item defaults and inventory fragments with set_fragment_property. Edit experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Editor must be closed.",
+        ("blueprint_apply", "Edit and compile a Blueprint, including Gameplay Ability and Editor Utility subclasses. In an AnimGraph use add_node with kind retarget_pose_from_mesh and a retargeter package, then connect Pose to Output Pose (Result). Control Rig uses the rig operations described by blueprint_protocol. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra item defaults and inventory fragments with set_fragment_property. Edit experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Enable LiveEditor on Win64 or close the project editor.",
          {"asset": asset, "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "dry_run": {"type": "boolean"}}, ["asset", "operations", "expected_revision"]),
         ("blueprint_create", "Create a normal, animation, widget, interface, macro library or function library Blueprint with operations, compile and save. Function libraries default to the BlueprintFunctionLibrary parent. Animation requires skeleton or template:true and an AnimInstance parent; widget requires a UserWidget parent. Never overwrites assets.",
@@ -452,6 +770,33 @@ def tool_definitions():
           "skeleton": {"type": "string"}, "template": {"type": "boolean", "default": False},
           "dry_run": {"type": "boolean"}}, ["asset", "operations"]),
         ("blueprint_protocol", "Read the complete operation format, node types, pin references and examples before constructing an edit batch.", {}, [])]
+    integer = {"type": "integer", "minimum": 0}
+    names = {"type": "array", "items": {"type": "string"}}
+    frames = {"type": "array", "items": integer, "minItems": 1, "maxItems": 120}
+    objects = {"type": "array", "items": {"type": "object"}}
+    write = {"asset": asset, "dry_run": {"type": "boolean", "default": True}}
+    update = dict(write, expected_revision={"type": "string", "pattern": "^[0-9a-f]{40}$"})
+    sample = dict(asset=asset, frames=frames, bones=names)
+    specs.extend([
+        ("animation_inspect_skeleton", "Read bone hierarchy and reference transforms of a skeleton, mesh or clip.", {"asset": asset}, ["asset"]),
+        ("animation_inspect_controls", "List Control Rig control names and types.", {"asset": asset}, ["asset"]),
+        ("animation_create_sequence", "Author a skeletal clip from sparse local bone tracks. Read blueprint_protocol for keys.",
+         dict(write, skeleton=asset, fps=integer, duration={"type": "number"}, tracks=objects), ["asset", "skeleton", "fps", "duration", "tracks"]),
+        ("animation_set_bone_keys", "Replace named bone tracks while preserving other tracks.",
+         dict(update, tracks=objects), ["asset", "expected_revision", "tracks"]),
+        ("animation_preview", "Scrub the saved animation at display frames and read local and component-space transforms.", sample, ["asset", "frames"]),
+        ("animation_validate", "Report invalid tracks, timing, root displacement and planted foot drift over a frame interval.",
+         dict(sample, feet=names, start=integer, end=integer), ["asset"]),
+        ("animation_capture_frames", "Render diagnostic PNGs of the CPU-skinned mesh or a projected skeleton. Returns absolute paths.",
+         dict(asset=asset, frames=frames, mesh=asset, view={"type": "string", "enum": ["front", "side", "top"]}), ["asset", "frames"]),
+        ("animation_bake_control_rig", "Evaluate a Sequencer rig binding and bake its poses into a new clip.",
+         dict(write, sequence=asset, binding={"type": "string"}, skeleton=asset, level=asset), ["asset", "sequence", "binding", "skeleton"]),
+        ("sequence_create", "Create a Level Sequence with display rate, exclusive end, bindings, cuts and keyed tracks.",
+         dict(write, fps=integer, start=integer, end=integer, operations=objects, level=asset), ["asset", "fps", "end", "operations"]),
+        ("sequence_apply", "Edit timing, bindings, transform keys, clips, Control Rig keys and camera cuts.",
+         dict(update, fps=integer, start=integer, end=integer, operations=objects, level=asset), ["asset", "expected_revision", "operations"]),
+        ("sequence_inspect", "Read sequence bindings, section ranges, keys and active camera at frames.",
+         dict(asset=asset, frames=frames), ["asset"])])
     for name, description, properties, required in specs:
         if name in {"blueprint_inspect", "blueprint_apply", "blueprint_create"}:
             properties.update(response_options)
@@ -489,7 +834,7 @@ def dispatch_rpc(message, client):
         protocol = requested if requested in {"2024-11-05", "2025-03-26", "2025-06-18"} else "2024-11-05"
         result = {"protocolVersion": protocol, "capabilities": {"tools": {}},
                   "serverInfo": {"name": "uasset-agent", "version": VERSION},
-                  "instructions": "UE 5.4 Blueprint editor. Read blueprint_protocol, inspect, dry-run, then apply with expected_revision. Close the project editor first."}
+                  "instructions": "UE 5.4 Blueprint editor. Read blueprint_protocol, inspect, dry-run, then apply with expected_revision. On Win64 enable LiveEditor for staged writes. Motion and Sequencer queries use saved assets."}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -583,7 +928,7 @@ def main(argv=None):
                     raise AgentError("Request exceeds 4 MiB")
                 request = read_json(text)
                 if args.dry_run:
-                    if not isinstance(request, dict) or request.get("action") not in {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "level_apply", "asset_apply", "asset_create", "replace_references", "move_asset", "duplicate_asset"}:
+                    if not isinstance(request, dict) or request.get("action") not in IMPORT_ACTIONS | {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "material_create", "level_apply", "asset_apply", "asset_create", "replace_references", "move_asset", "duplicate_asset"}:
                         raise AgentError("--dry-run requires an edit or maintenance request")
                     request["dry_run"] = True
             elif args.command == "functions":

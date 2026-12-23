@@ -66,6 +66,11 @@ static void DuplicateAssetAction(const FJson& Request, const FJson& Response)
     if (Preview) { return; }
     CheckDestination();
     Require(Files.MakeDirectory(*FPaths::GetPath(Destination), true), TEXT("Could not create destination folder"));
+    if (!WorkerStage.IsEmpty())
+    {
+        Response->SetStringField(TEXT("revision"), StageWrite(Response, To, Destination, FString(), Staged));
+        return;
+    }
     Response->SetBoolField(TEXT("save_attempted"), true);
     Require(Files.Move(*Destination, *Staged, false), TEXT("Could not publish duplicate"));
     Response->SetBoolField(TEXT("saved"), true);

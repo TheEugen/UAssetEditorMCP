@@ -158,14 +158,30 @@ static void EditMaterialInstance(UMaterialInstanceConstant* Instance, const FJso
     }
 }
 
+static void ValidateMaterialShaders(UMaterial* Material, UMaterialInstance* Instance, const FJson& Response)
+{
+    // A standalone resource lets the commandlet validate shaders under NullRHI.
+    FMaterialResource Resource;
+    Resource.SetMaterial(Material, Instance, ERHIFeatureLevel::SM5, EMaterialQualityLevel::High);
+    const bool Compiled = Resource.CacheShaders(SP_PCD3D_SM5, EMaterialShaderPrecompileMode::Synchronous);
+    TArray<TSharedPtr<FJsonValue>> Errors;
+    for (const FString& Error : Resource.GetCompileErrors()) { Errors.Add(MakeShared<FJsonValueString>(Error)); }
+    Response->SetArrayField(TEXT("shader_errors"), Errors);
+    Require(Compiled && Errors.IsEmpty(), TEXT("Material shader compilation failed"));
+}
+
+static void DescribeMaterialGraph(UMaterial* Material, const FJson& Response);
+
 static void MaterialInstanceAction(const FJson& Request, const FJson& Response, bool Apply)
 {
     const FString Package = PackagePath(Request);
     const FString Filename = AssetFilename(Package);
     const FString Before = Revision(Filename);
-    auto* Instance = Cast<UMaterialInstanceConstant>(LoadExactAsset(Package));
-    Require(Instance != nullptr, TEXT("Expected a saved Material Instance Constant"));
+    UObject* Asset = LoadExactAsset(Package);
     Response->SetStringField(TEXT("revision"), Before);
+    if (!Apply && Asset->IsA<UMaterial>()) { DescribeMaterialGraph(CastChecked<UMaterial>(Asset), Response); return; }
+    auto* Instance = Cast<UMaterialInstanceConstant>(Asset);
+    Require(Instance != nullptr, TEXT("Expected a saved Material Instance Constant"));
     if (!Apply) { DescribeMaterialInstance(Instance, Response); return; }
     Require(String(Request, TEXT("expected_revision")) == Before, TEXT("Revision conflict"));
     const bool DryRun = Boolean(Request, TEXT("dry_run"), true);
@@ -181,14 +197,7 @@ static void MaterialInstanceAction(const FJson& Request, const FJson& Response, 
     Response->RemoveField(TEXT("operation_index"));
     Require(Instance->Parent != nullptr, TEXT("Material instance requires a parent"));
     Instance->PostEditChange();
-    // A standalone resource lets the commandlet validate shaders under NullRHI.
-    FMaterialResource Resource;
-    Resource.SetMaterial(Instance->GetMaterial(), Instance, ERHIFeatureLevel::SM5, EMaterialQualityLevel::High);
-    const bool Compiled = Resource.CacheShaders(SP_PCD3D_SM5, EMaterialShaderPrecompileMode::Synchronous);
-    TArray<TSharedPtr<FJsonValue>> Errors;
-    for (const FString& Error : Resource.GetCompileErrors()) { Errors.Add(MakeShared<FJsonValueString>(Error)); }
-    Response->SetArrayField(TEXT("shader_errors"), Errors);
-    Require(Compiled && Errors.IsEmpty(), TEXT("Material shader compilation failed"));
+    ValidateMaterialShaders(Instance->GetMaterial(), Instance, Response);
     DescribeMaterialInstance(Instance, Response);
     if (DryRun) { return; }
 
@@ -200,6 +209,12 @@ static void MaterialInstanceAction(const FJson& Request, const FJson& Response, 
     FSavePackageArgs Save;
     Save.TopLevelFlags = RF_Public | RF_Standalone;
     Save.SaveFlags = SAVE_NoError;
+    if (!WorkerStage.IsEmpty())
+    {
+        Response->SetStringField(TEXT("revision"), StageWrite(Response, Package, Filename, Before, FString(),
+            Instance->GetOutermost(), Instance));
+        return;
+    }
     Response->SetBoolField(TEXT("save_attempted"), true);
     Require(UPackage::SavePackage(Instance->GetOutermost(), Instance, *Filename, Save), TEXT("Could not save the material instance"));
     Response->SetBoolField(TEXT("saved"), true);

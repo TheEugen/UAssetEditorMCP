@@ -151,6 +151,14 @@ static void MoveAssetAction(const FJson& Request, const FJson& Response)
         Writes.Add(Redirect);
     }
     if (Preview) { return; }
+    if (!WorkerStage.IsEmpty())
+    {
+        for (const auto& File : Writes)
+        { StageWrite(Response, File.Name, File.Filename, File.OriginalRevision, File.Staged); }
+        if (!LeaveRedirector) { StageWrite(Response, From, Originals[0].Filename, Originals[0].OriginalRevision); }
+        Response->SetStringField(TEXT("revision"), Revision(Writes[0].Staged));
+        return;
+    }
     const FString BackupRoot = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),
         TEXT("UAssetAgent/Backups"), FGuid::NewGuid().ToString()));
     FJson Backups = MakeShared<FJsonObject>();

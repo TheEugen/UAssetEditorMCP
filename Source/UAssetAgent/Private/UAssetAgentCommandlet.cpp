@@ -1,4 +1,15 @@
 #include "UAssetAgentCommandlet.h"
+#include "IPythonScriptPlugin.h"
+#include "FileHelpers.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/SkinnedAssetCommon.h"
+#include "Rendering/SkeletalMeshModel.h"
+#include "ImageUtils.h"
+#include "IUAssetAgentRig.h"
+#include "Kismet2/EnumEditorUtils.h"
+#include "Kismet2/StructureEditorUtils.h"
+#include "UserDefinedStructure/UserDefinedStructEditorData.h"
+#include "UObject/UObjectIterator.h"
 #include "IUAssetAgentNiagara.h"
 
 #include "Algo/Find.h"
@@ -75,6 +86,14 @@
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionAdd.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionOneMinus.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionStaticSwitchParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "MaterialShared.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
@@ -116,6 +135,36 @@
 #include "ObjectTools.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectHash.h"
+#include "AssetImportTask.h"
+#include "Factories/FbxFactory.h"
+#include "Factories/FbxImportUI.h"
+#include "Factories/FbxStaticMeshImportData.h"
+#include "Factories/FbxSkeletalMeshImportData.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "SkinnedAssetCompiler.h"
+#include "Factories/TextureFactory.h"
+#include "Engine/Texture2D.h"
+#include "Engine/StaticMesh.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "StaticMeshCompiler.h"
+#include "StaticMeshResources.h"
+#include "Editor.h"
+#include "PackageTools.h"
+#include "Containers/Ticker.h"
+#include "Misc/CommandLine.h"
+#include "Materials/MaterialInterface.h"
+#include "Misc/ConfigCacheIni.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <bcrypt.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+THIRD_PARTY_INCLUDES_START
+#pragma pack(push, 8)
+#include <fbxsdk.h>
+#pragma pack(pop)
+THIRD_PARTY_INCLUDES_END
+#endif
 
 namespace UAssetAgent
 {
@@ -650,6 +699,7 @@ static FJson DescribeBlueprint(UBlueprint* BP, const FJson& Request)
     J->SetStringField(TEXT("asset"), BP->GetOutermost()->GetName());
     J->SetStringField(TEXT("parent_class"), BP->ParentClass ? BP->ParentClass->GetPathName() : FString());
     J->SetStringField(TEXT("kind"), BlueprintKind(BP));
+    J->SetStringField(TEXT("asset_class"), BP->GetClass()->GetPathName());
     if (BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GeneratedClass && !Filter.IsSet())
     {
         J->SetStringField(TEXT("generated_class"), BP->GeneratedClass->GetPathName());
@@ -1135,6 +1185,7 @@ public:
                 (!BP->SkeletonGeneratedClass || !Parent->IsChildOf(BP->SkeletonGeneratedClass)), TEXT("Re-parenting would create an inheritance cycle"));
             Require((!BP->IsA<UAnimBlueprint>() || Parent->IsChildOf(UAnimInstance::StaticClass())) &&
                 (!BP->IsA<UWidgetBlueprint>() || Parent->IsChildOf(UUserWidget::StaticClass())), TEXT("Parent must match the animation/widget Blueprint kind"));
+            ValidateReparentingRules(BP, Parent);
             Require(!BP->ParentClass || (
                 BP->ParentClass->IsChildOf(AActor::StaticClass()) == Parent->IsChildOf(AActor::StaticClass()) &&
                 BP->ParentClass->IsChildOf(UActorComponent::StaticClass()) == Parent->IsChildOf(UActorComponent::StaticClass())),
@@ -1583,18 +1634,26 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
     return Result;
 }
 
+#include "UAssetAgentStaging.inl"
 #include "UAssetAgentMaintenance.inl"
+#include "UAssetAgentRig.inl"
 #include "UAssetAgentDiff.inl"
 #include "UAssetAgentAnimations.inl"
 #include "UAssetAgentInputBindings.inl"
 #include "UAssetAgentDataTables.inl"
+static void DescribeTypeDefinition(UObject* Asset, const FJson& Response);
+static bool IsTypeDefinitionOperation(const FString& Kind);
+static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const FJson& Response);
+#include "UAssetAgentImports.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
+#include "UAssetAgentMaterialGraph.inl"
 #include "UAssetAgentLevels.inl"
 #include "UAssetAgentReferences.inl"
 #include "UAssetAgentReplaceReferences.inl"
 #include "UAssetAgentMove.inl"
 #include "UAssetAgentDuplicate.inl"
+#include "UAssetAgentTypes.inl"
 #include "UAssetAgentSearch.inl"
 #include "UAssetAgentTrace.inl"
 #include "UAssetAgentFunctionLibrary.inl"
@@ -1640,12 +1699,31 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
     return Result;
 }
 
-static void Execute(const FJson& Request, const FJson& Response)
+#include "UAssetAgentCapture.inl"
+#include "UAssetAgentMotion.inl"
+
+static constexpr int32 ProtocolVersion = 37;
+
+static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString(), const FString& Directory = FString())
 {
     FString Action = String(Request, TEXT("action"));
-    Response->SetNumberField(TEXT("protocol_version"), 29);
+    Response->SetNumberField(TEXT("protocol_version"), ProtocolVersion);
     Response->SetBoolField(TEXT("saved"), false);
-    MountProjectContentPlugins();
+    if (IsRunningCommandlet()) { MountProjectContentPlugins(); }
+    if (!StageDirectory.IsEmpty())
+    {
+        WorkerStage = StageDirectory;
+        Action.RightChopInline(6);
+        Request->SetStringField(TEXT("action"), Action);
+    }
+    if (Action.StartsWith(TEXT("animation_")) || Action.StartsWith(TEXT("sequence_")))
+    {
+        Require(!Directory.IsEmpty(), TEXT("Motion requires worker isolation"));
+        MotionAction(Request, Response, Directory);
+        return;
+    }
+    if (Action == TEXT("import_static_mesh") || Action == TEXT("import_skeletal_mesh") || Action == TEXT("import_texture"))
+    { ImportAction(Action, Request, Response); return; }
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
     if (Action == TEXT("search_assets")) { SearchAssets(Request, Response); return; }
@@ -1659,6 +1737,7 @@ static void Execute(const FJson& Request, const FJson& Response)
     { ReferenceAction(Request, Response, Action == TEXT("find_path")); return; }
     if (Action == TEXT("level_inspect") || Action == TEXT("level_apply"))
     { LevelAction(Request, Response, Action == TEXT("level_apply")); return; }
+    if (Action == TEXT("material_create")) { CreateMaterialGraph(Request, Response); return; }
     if (Action == TEXT("material_inspect") || Action == TEXT("material_apply"))
     { MaterialInstanceAction(Request, Response, Action == TEXT("material_apply")); return; }
     if (Action == TEXT("delete_asset") || Action == TEXT("fixup_redirectors"))
@@ -1832,12 +1911,17 @@ static void Execute(const FJson& Request, const FJson& Response)
     Require(BP != nullptr, TEXT("Blueprint could not be loaded/created"));
     Require(BP->GetOutermost()->GetName() == Package,
         TEXT("Asset path resolves to another package through a redirector; use the destination Blueprint package path"));
+    if (IsControlRigBlueprint(BP))
+    {
+        ControlRigAction(Action, BP, Request, Response);
+        return;
+    }
     const bool Library = BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GetClass() == UBlueprint::StaticClass();
     const FString KindOfBlueprint = BlueprintKind(BP);
     const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");
     const bool DefaultsOnly = ItemDefinition || KindOfBlueprint == TEXT("experience");
-    Require(DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((BP->GetClass() == UBlueprint::StaticClass() || BP->GetClass() == UAnimBlueprint::StaticClass() ||
-        BP->GetClass() == UWidgetBlueprint::StaticClass()) && BP->BlueprintType == BPTYPE_Normal),
+    Require(DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((IsStandardClassBlueprint(BP) || BP->GetClass() == UAnimBlueprint::StaticClass() ||
+        IsSupportedWidgetBlueprint(BP)) && BP->BlueprintType == BPTYPE_Normal),
         TEXT("Unsupported Blueprint subclass or type"));
     if (Action == TEXT("components"))
     {
@@ -1974,6 +2058,21 @@ static void Execute(const FJson& Request, const FJson& Response)
     if (!Before.IsEmpty()) { Require(Revision(Filename) == Before, TEXT("Asset changed during the request; nothing saved")); }
     else { Require(!IFileManager::Get().FileExists(*Filename), TEXT("Asset appeared during the request; nothing saved")); }
     Require(!IFileManager::Get().IsReadOnly(*Filename), TEXT("Asset is read-only; check it out from source control first"));
+    if (!StageDirectory.IsEmpty())
+    {
+        // The editor alone can publish a live request. Never write into Content here.
+        Require(IFileManager::Get().MakeDirectory(*StageDirectory, true), TEXT("Cannot create staging directory"));
+        const FString Staged = StageDirectory / FPaths::GetCleanFilename(Filename);
+        FSavePackageArgs Save;
+        Save.TopLevelFlags = RF_Public | RF_Standalone;
+        Save.SaveFlags = SAVE_NoError;
+        Require(UPackage::SavePackage(BP->GetOutermost(), BP, *Staged, Save), TEXT("Could not stage Blueprint"));
+        TArray<FString> Parts;
+        IFileManager::Get().FindFiles(Parts, *FPaths::ChangeExtension(Staged, TEXT("*")), true, false);
+        Require(Parts.Num() == 1, TEXT("Staged Blueprint requires multiple files"));
+        Response->SetStringField(TEXT("staged_revision"), Revision(Staged));
+        return;
+    }
     if (!Before.IsEmpty())
     {
         FString BackupDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UAssetAgent/Backups"), FGuid::NewGuid().ToString(EGuidFormats::Digits));
@@ -1991,6 +2090,7 @@ static void Execute(const FJson& Request, const FJson& Response)
     Response->SetBoolField(TEXT("saved"), true);
     Response->SetStringField(TEXT("revision"), Revision(Filename));
 }
+#include "UAssetAgentLive.inl"
 } // namespace UAssetAgent
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -2003,6 +2103,7 @@ static void Execute(const FJson& Request, const FJson& Response)
 #include "UAssetAgentCompactTests.inl"
 #include "UAssetAgentV2Tests.inl"
 #include "UAssetAgentPIETests.inl"
+#include "UAssetAgentTypeTests.inl"
 #endif
 
 UUAssetAgentCommandlet::UUAssetAgentCommandlet()
@@ -2033,7 +2134,16 @@ int32 UUAssetAgentCommandlet::Main(const FString& Params)
         Require(FFileHelper::LoadFileToString(Text, *RequestFile), TEXT("Cannot read request file"));
         FJson Request;
         Require(FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Request) && Request.IsValid(), TEXT("Request must be a JSON object"));
-        Execute(Request, Response);
+        const FString Action = String(Request, TEXT("action"));
+        const bool Staging = Action.StartsWith(TEXT("stage_"));
+        if (!IsRunningCommandlet())
+        {
+            const FString Operation = Staging ? Action.Mid(6) : Action;
+            Require(Operation == TEXT("sequence_create") || Operation == TEXT("sequence_apply") ||
+                Operation == TEXT("animation_bake_control_rig") || Operation == TEXT("animation_capture_frames"),
+                TEXT("Not an editor worker operation"));
+        }
+        Execute(Request, Response, Staging ? FPaths::GetPath(RequestFile) / TEXT("Staged") : FString(), FPaths::GetPath(RequestFile));
         Response->SetBoolField(TEXT("ok"), true);
     }
     catch (const FFailure& Failure)
