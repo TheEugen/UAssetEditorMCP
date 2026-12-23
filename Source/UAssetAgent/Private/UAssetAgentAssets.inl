@@ -155,6 +155,11 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             CompileNiagara = true;
         }
         else if (Kind == TEXT("set_material_slot")) { SetMaterialSlot(Asset, Op); }
+        else if (Kind == TEXT("regenerate_lods"))
+        {
+            Require(!Create, TEXT("regenerate_lods requires an existing mesh"));
+            RegenerateMeshLods(Asset, Op);
+        }
         else if (Kind == TEXT("add_input_binding") || Kind == TEXT("edit_input_binding") || Kind == TEXT("remove_input_binding"))
         { FContextBindings(Asset).Edit(Op); }
         else if (Kind == TEXT("add_table_row") || Kind == TEXT("patch_table_row"))

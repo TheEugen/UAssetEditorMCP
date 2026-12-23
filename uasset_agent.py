@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 PROTOCOL_VERSION = 37
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
@@ -173,6 +173,22 @@ def validate_material_create(request):
         check_link(link)
 
 
+def validate_lod_regeneration(op):
+    percentages = op.get("triangle_percentages")
+    if not isinstance(percentages, list) or not 1 <= len(percentages) <= 7 or any(
+            type(p) not in (int, float) or not 0 < p < 100 for p in percentages
+    ) or any(a <= b for a, b in zip(percentages, percentages[1:])):
+        raise AgentError("triangle_percentages requires 1-7 strictly decreasing percentages between 0 and 100 exclusive")
+    if "lod_screen_sizes" in op:
+        sizes = op["lod_screen_sizes"]
+        if not isinstance(sizes, list) or len(sizes) != len(percentages) + 1 or any(
+                type(s) not in (int, float) or not 0 <= s <= 1 for s in sizes
+        ) or any(a <= b for a, b in zip(sizes, sizes[1:])):
+            raise AgentError("lod_screen_sizes requires one strictly decreasing value in [0, 1] per LOD including LOD 0")
+    if not isinstance(op.get("replace_imported", False), bool):
+        raise AgentError("replace_imported must be a boolean")
+
+
 def validate_request(request):
     if not isinstance(request, dict):
         raise AgentError("Request must be a JSON object")
@@ -271,6 +287,11 @@ def validate_request(request):
             raise AgentError("operations must be an array of at most 1000 operations")
         if any(not isinstance(op, dict) or not isinstance(op.get("op"), str) for op in ops):
             raise AgentError("Every operation must be an object with an op string")
+        for op in ops:
+            if op["op"] == "regenerate_lods":
+                if action != "asset_apply":
+                    raise AgentError("regenerate_lods requires asset_apply on a saved mesh")
+                validate_lod_regeneration(op)
     if action in {"replace_references", "move_asset", "duplicate_asset"}:
         for field in ("from", "to"):
             validate_request({"action": "inspect", "asset": request.get(field)})
@@ -484,13 +505,37 @@ class Client:
         validate_request(request)
         with project_lock(self.saved / "project.lock", self.lock_timeout):
             action = request["action"]
+            inbox = None
             if action in LIVE_BATCH | {"inspect", "components", "apply", "create"}:
                 inbox = live_inbox(self.project, self.saved)
-                if inbox:
-                    return self._live(request, inbox)
-            if action not in DISK_QUERIES:
-                require_editor_closed(self.project)
-            return self._commandlet(request)
+            if inbox:
+                response = self._live(request, inbox)
+            else:
+                if action not in DISK_QUERIES:
+                    require_editor_closed(self.project)
+                response = self._commandlet(request)
+            if action == "asset_apply" and response["ok"] and response.get("saved") and any(
+                    op["op"] == "regenerate_lods" for op in request["operations"]):
+                self._verify_saved_lods(request["asset"], response)
+            return response
+
+    def _verify_saved_lods(self, asset, response):
+        # A fresh process reads the published package even when the editor is open.
+        response["lods_verified"] = False
+        try:
+            actual = self._commandlet(dict(action="asset_inspect", asset=asset))
+            response["verification_logs"] = actual.get("logs")
+            if not actual["ok"]:
+                raise AgentError(actual.get("error", "Mesh inspection failed"))
+            levels = actual.get("lod_details")
+            if not isinstance(levels, list) or len(levels) < 2 or len(levels) != actual.get("lods") or not actual.get("revision"):
+                raise AgentError("Reloaded mesh has incomplete LOD data")
+            for key in ("revision", "lods", "lod_details", "material_slots", "skeleton", "physics_asset", "collision"):
+                if actual.get(key) != response.get(key):
+                    raise AgentError(f"Reloaded {key} differs from the save result")
+            response["lods_verified"] = True
+        except (AgentError, OSError, ValueError) as exc:
+            response.update(ok=False, error=f"Mesh saved. LOD verification failed. Inspect before retrying. {exc}")
 
     def _live(self, request, inbox):
         action = request["action"]
@@ -694,9 +739,9 @@ def tool_definitions():
         ("blueprint_list", "List Blueprints under a /Game or project plugin folder, e.g. /ShooterCore. Defaults to /Game.", {"path": {"type": "string"}}, []),
         ("blueprint_diff", "Compare two Blueprint packages or MCP backups. Includes K2 nodes by GUID, variables, class defaults, components, pins, links, Control Rig model graphs and initial hierarchy transforms.",
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
-        ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset, including mesh dimensions, collision, material slots, texture settings, editable properties and revision.",
+        ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset, including mesh dimensions, LOD triangles and screen sizes, collision, material slots, texture settings, editable properties and revision.",
          {"asset": asset}, ["asset"]),
-        ("blueprint_asset_apply", "Set static or skeletal mesh material slots by name or index. Edit enums, structs, properties, array entries, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
+        ("blueprint_asset_apply", "Use regenerate_lods on a static or skeletal mesh with triangle_percentages such as [50,25] and optional lod_screen_sizes including LOD 0. Set material slots by name or index. Edit enums, structs, properties, array entries, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
           "expected_revisions": {"type": "object", "description": "Enum/struct saves with consumers require the revisions map returned by preview.", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},

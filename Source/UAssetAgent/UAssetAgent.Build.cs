@@ -16,6 +16,7 @@ public class UAssetAgent : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[] {
             "UnrealEd", "BlueprintGraph", "Kismet", "KismetCompiler", "Json", "AssetRegistry", "Projects", "InputCore",
             "AnimGraph", "AnimGraphRuntime", "AnimationModifiers", "AnimationBlueprintLibrary", "TargetPlatform",
+            "SkeletalMeshUtilitiesCommon", "MeshReductionInterface", "MeshUtilities", "Slate",
             "UMG", "UMGEditor", "SlateCore", "MovieScene", "AssetTools", "RHI", "GameplayTags"
         });
     }

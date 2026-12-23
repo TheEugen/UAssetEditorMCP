@@ -4,6 +4,10 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "Rendering/SkeletalMeshModel.h"
+#include "SkeletalMeshTypes.h"
+#include "LODUtilities.h"
+#include "IMeshReductionInterfaces.h"
+#include "IMeshReductionManagerModule.h"
 #include "ImageUtils.h"
 #include "IUAssetAgentRig.h"
 #include "Kismet2/EnumEditorUtils.h"
@@ -1645,6 +1649,7 @@ static void DescribeTypeDefinition(UObject* Asset, const FJson& Response);
 static bool IsTypeDefinitionOperation(const FString& Kind);
 static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const FJson& Response);
 #include "UAssetAgentImports.inl"
+#include "UAssetAgentMeshLods.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
 #include "UAssetAgentMaterialGraph.inl"

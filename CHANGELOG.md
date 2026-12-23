@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.0 (protocol 37)
+
+- Generate or replace lower LODs on saved static and skeletal meshes using LOD 0 as the source. Preview triangle counts and screen sizes, protect imported levels, and verify saved meshes in a fresh Unreal process.
+
 ## 2.2.1 (protocol 37)
 
 - Add Retarget Pose From Mesh to animation pose graphs with an IK Retargeter asset. Use Attached Parent defaults to true.

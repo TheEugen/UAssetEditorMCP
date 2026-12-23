@@ -184,6 +184,51 @@ Omit `lod_screen_sizes` for automatic screen sizes. Explicit sizes require a Lod
 
 When the destination already exists, inspect it first and include `replace:true` and its `expected_revision` even for a preview. The normal material, revision and backup rules apply.
 
+#### Regenerate mesh LODs
+
+Version 2.3.0 adds `regenerate_lods` to `blueprint_asset_apply`. Start with
+`blueprint_asset_inspect` on a saved static or skeletal mesh and use the returned
+`revision`. This operation runs Unreal's mesh reducer on the saved geometry.
+It needs no FBX file. Run it again after replacing the mesh through import.
+
+```json
+{
+  "asset": "/Game/Characters/SK_Captain",
+  "expected_revision": "<revision>",
+  "dry_run": true,
+  "operations": [
+    {
+      "op": "regenerate_lods",
+      "triangle_percentages": [50, 25, 12.5],
+      "lod_screen_sizes": [1, 0.45, 0.2, 0.08]
+    }
+  ]
+}
+```
+
+- Each percentage specifies how many triangles to **keep relative to LOD 0**.
+  Supply 1–7 strictly decreasing numbers greater than 0 and less than 100.
+  The example keeps LOD 0 and generates LODs 1–3. Actual counts depend on the
+  reducer. A failed reduction, empty level or nondecreasing triangle count stops the save.
+- Optional `lod_screen_sizes` includes LOD 0. Supply one strictly decreasing
+  value per level in [0, 1]. Defaults start at 1 and halve at each level.
+- Regeneration replaces the entire lower chain, including its level-specific
+  settings. If any lower level has imported geometry, even a preview needs
+  `"replace_imported":true` on the operation. Only use this to intentionally
+  discard authored levels. LOD 0 geometry stays intact.
+- The appropriate Unreal reduction plugin must be available. Skeletal meshes
+  with shared LOD Settings or clothing assets are rejected. Keep the minimum
+  LOD and any static mesh collision LOD within the requested chain.
+
+Review `lods` and `lod_details` in the preview. Each entry gives `index`,
+`triangles`, `screen_size` and `generated`. Generated entries include `base_lod`
+and the configured `triangle_percent`. Repeat with the same revision and
+`dry_run:false` to save. The client checks the published revision, LODs,
+material slots, collision, skeleton and physics asset in a fresh process.
+Success reports `lods_verified:true`. If verification fails after publication,
+`saved:true` and `ok:false` indicate that the change reached disk. Inspect
+the mesh and `backups` before retrying.
+
 #### Material slot editing
 
 Read `material_slots` and `revision` from `blueprint_asset_inspect` on a saved static or skeletal mesh. Use `blueprint_asset_apply` with that `expected_revision` and this operation. Supply a material or material instance package. Select an existing slot by exact name or zero-based integer index. Duplicate names require an index.

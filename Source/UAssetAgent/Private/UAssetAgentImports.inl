@@ -14,6 +14,17 @@ static void DescribeStaticMesh(UStaticMesh* Mesh, const FJson& Out)
         Level->SetNumberField(TEXT("index"), Index);
         Level->SetNumberField(TEXT("triangles"), Mesh->GetNumTriangles(Index));
         Level->SetNumberField(TEXT("screen_size"), Mesh->GetRenderData()->ScreenSize[Index].Default);
+        if (Mesh->IsSourceModelValid(Index))
+        {
+            const bool Generated = Index > 0 && !Mesh->IsMeshDescriptionValid(Index);
+            Level->SetBoolField(TEXT("generated"), Generated);
+            if (Generated)
+            {
+                const auto& Settings = Mesh->GetSourceModel(Index).ReductionSettings;
+                Level->SetNumberField(TEXT("base_lod"), Settings.BaseLODModel);
+                Level->SetNumberField(TEXT("triangle_percent"), Settings.PercentTriangles * 100.0);
+            }
+        }
         Levels.Add(JsonValue(Level));
     }
     Out->SetArrayField(TEXT("lod_details"), Levels);
@@ -45,6 +56,25 @@ static void DescribeSkeletalMesh(USkeletalMesh* Mesh, const FJson& Out)
     const FSkeletalMeshModel* Model = Mesh->GetImportedModel();
     const FSkeletalMeshLODModel* Base = Model && Model->LODModels.Num() ? &Model->LODModels[0] : nullptr;
     Out->SetNumberField(TEXT("lods"), Model ? Model->LODModels.Num() : 0);
+    TArray<TSharedPtr<FJsonValue>> Levels;
+    for (int32 Index = 0; Model && Index < Model->LODModels.Num(); ++Index)
+    {
+        FJson Level = MakeShared<FJsonObject>();
+        Level->SetNumberField(TEXT("index"), Index);
+        Level->SetNumberField(TEXT("triangles"), Model->LODModels[Index].IndexBuffer.Num() / 3);
+        if (const FSkeletalMeshLODInfo* Info = Mesh->GetLODInfo(Index))
+        {
+            Level->SetNumberField(TEXT("screen_size"), Info->ScreenSize.Default);
+            Level->SetBoolField(TEXT("generated"), Info->bHasBeenSimplified);
+            if (Info->bHasBeenSimplified)
+            {
+                Level->SetNumberField(TEXT("base_lod"), Info->ReductionSettings.BaseLOD);
+                Level->SetNumberField(TEXT("triangle_percent"), Info->ReductionSettings.NumOfTrianglesPercentage * 100.0);
+            }
+        }
+        Levels.Add(JsonValue(Level));
+    }
+    Out->SetArrayField(TEXT("lod_details"), Levels);
     Out->SetNumberField(TEXT("vertices"), Base ? Base->NumVertices : 0);
     Out->SetNumberField(TEXT("triangles"), Base ? Base->IndexBuffer.Num() / 3 : 0);
     Out->SetNumberField(TEXT("uv_channels"), Base ? Base->NumTexCoords : 0);

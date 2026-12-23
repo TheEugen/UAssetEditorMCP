@@ -32,6 +32,11 @@ On Win64, [protocol 37](docs/protocol.md#import-fbx-meshes-and-png-textures-on-w
 supports static and skeletal FBX import, PNG texture import, mesh measurements and material
 slot editing. Skeletal meshes can share a skeleton or generate one, with optional physics bodies.
 Use `"lods":"from_file"` to preserve authored static mesh detail levels.
+After import, [regenerate_lods](docs/protocol.md#regenerate-mesh-lods) in
+`blueprint_asset_apply` can generate lower levels for static and skeletal meshes.
+For example, `"triangle_percentages":[50,25]` targets half and a quarter of
+LOD 0. Preview the actual counts before saving. The client reloads the package
+after a save and reports `lods_verified`.
 All import tools preview by default. Configure trusted import
 folders in the project's `DefaultEngine.ini`.
 
@@ -45,6 +50,10 @@ to assign a material or instance by name or index on a static or skeletal mesh.
 To exercise the full character workflow, run
 `python tests/integration_character.py --engine <UE-root> --project <disposable.uproject> --source <skinned.fbx>`
 on Win64. Use a trusted FBX with named material slots and bones large enough for physics generation.
+
+To test LOD regeneration, run
+`python tests/integration_mesh_lods.py --engine <UE-root> --disposable-project <copy.uproject> --mesh /Game/SM_Palm --mesh /Game/SK_Character`.
+Use disposable copies of detailed meshes. The test overwrites their lower LODs.
 
 With IK Rig enabled, use [Retarget Pose From Mesh](docs/protocol.md#retarget-pose-from-mesh)
 to drive a child mesh from its attached parent. To test preview, save and reload on

@@ -30,7 +30,8 @@ public: UUAssetAgentCommandlet(); virtual int32 Main(const FString& Params) over
     imports = "#undef BLUEPRINTGRAPH_API\n#define BLUEPRINTGRAPH_API DLLIMPORT\n" + "\n".join(f"#ifndef {module}_API\n#define {module}_API DLLIMPORT\n#endif" for module in
                         ("ANIMGRAPH", "ANIMGRAPHRUNTIME", "ANIMATIONMODIFIERS", "ANIMATIONBLUEPRINTLIBRARY",
                          "TARGETPLATFORM", "GAMEPLAYTAGS", "RHI", "UMG", "UMGEDITOR", "SLATECORE", "MOVIESCENE",
-                         "ASSETTOOLS", "MOVIESCENETRACKS", "SEQUENCER", "PROJECTS", "INPUTCORE"))
+                         "ASSETTOOLS", "MOVIESCENETRACKS", "SEQUENCER", "PROJECTS", "INPUTCORE",
+                         "SKELETALMESHUTILITIESCOMMON", "MESHUTILITIES", "MESHMERGEUTILITIES", "SLATE"))
     translation.write_text(imports + "\n" + source.read_text(encoding="utf-8").replace('#include "UAssetAgentCommandlet.h"', declaration), encoding="utf-8")
     includes = [source.parent, source.parent.parent / "Public", args.msvc / "include", args.sdk / "ucrt", args.sdk / "shared", args.sdk / "um", args.sdk / "winrt",
                 engine / "Source", engine / "Source/Runtime", engine / "Source/Runtime/Core/Public/Windows",
@@ -55,7 +56,8 @@ public: UUAssetAgentCommandlet(); virtual int32 Main(const FString& Params) over
         return status
     modules = ("Core", "CoreUObject", "Engine", "UnrealEd", "BlueprintGraph", "Kismet", "KismetCompiler", "Json",
                "AssetRegistry", "Projects", "InputCore", "AnimGraph", "AnimGraphRuntime", "AnimationModifiers", "AnimationBlueprintLibrary",
-               "TargetPlatform", "GameplayTags", "RHI", "UMG", "UMGEditor", "SlateCore", "MovieScene", "AssetTools")
+               "TargetPlatform", "GameplayTags", "RHI", "UMG", "UMGEditor", "SlateCore", "MovieScene", "AssetTools",
+               "SkeletalMeshUtilitiesCommon", "Slate")
     libraries = [engine / f"Intermediate/Build/Win64/x64/UnrealEditor/Development/{module}/UnrealEditor-{module}.lib" for module in modules]
     link_options = ["/NOLOGO", "/DLL", "/OUT:ApiCheck.dll", "Check.obj", "ucrt.lib", "vcruntime.lib", "msvcrt.lib", "kernel32.lib", "bcrypt.lib",
                     f'/LIBPATH:"{args.msvc / "lib/x64"}"',
