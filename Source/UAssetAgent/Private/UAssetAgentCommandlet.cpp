@@ -2,6 +2,7 @@
 #include "IPythonScriptPlugin.h"
 #include "FileHelpers.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SkinnedAssetCommon.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "ImageUtils.h"
 #include "IUAssetAgentRig.h"
@@ -130,6 +131,9 @@
 #include "Factories/FbxFactory.h"
 #include "Factories/FbxImportUI.h"
 #include "Factories/FbxStaticMeshImportData.h"
+#include "Factories/FbxSkeletalMeshImportData.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "SkinnedAssetCompiler.h"
 #include "Factories/TextureFactory.h"
 #include "Engine/Texture2D.h"
 #include "Engine/StaticMesh.h"
@@ -1689,7 +1693,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 #include "UAssetAgentCapture.inl"
 #include "UAssetAgentMotion.inl"
 
-static constexpr int32 ProtocolVersion = 36;
+static constexpr int32 ProtocolVersion = 37;
 
 static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString(), const FString& Directory = FString())
 {
@@ -1709,7 +1713,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         MotionAction(Request, Response, Directory);
         return;
     }
-    if (Action == TEXT("import_static_mesh") || Action == TEXT("import_texture"))
+    if (Action == TEXT("import_static_mesh") || Action == TEXT("import_skeletal_mesh") || Action == TEXT("import_texture"))
     { ImportAction(Action, Request, Response); return; }
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }

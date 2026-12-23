@@ -9,11 +9,12 @@ import uasset_agent as agent
 
 
 class ImportTests(unittest.TestCase):
+    skeletal = dict(action="import_skeletal_mesh", source="F:/pp-blender-agentic/Test.fbx", asset="/Game/Test/SK_Test")
     mesh = dict(action="import_static_mesh", source="F:/pp-blender-agentic/Test.fbx", destination="/Game/Test")
     texture = dict(action="import_texture", source="F:/pp-blender-agentic/Test.png", asset="/Game/Test/T", kind="color")
 
     def test_import_mcp_routes_and_defaults(self):
-        for request in (self.mesh, self.texture):
+        for request in (self.mesh, self.texture, self.skeletal):
             client = Mock()
             client.execute.return_value = {"ok": True, "saved": False}
             args = request.copy()
@@ -30,7 +31,7 @@ class ImportTests(unittest.TestCase):
 
     def test_import_revisions(self):
         rev = "a" * 40
-        for request in (self.mesh, self.texture):
+        for request in (self.mesh, self.texture, self.skeletal):
             agent.validate_request(request)
             agent.validate_request(dict(request, dry_run=False, replace=True, expected_revision=rev, source_sha256="B" * 64))
             for invalid in (dict(replace=True), dict(replace="true"), dict(expected_revision=rev),
@@ -42,6 +43,16 @@ class ImportTests(unittest.TestCase):
         agent.validate_request(dict(self.mesh, combine_meshes=False, replace=True, expected_revisions={"/Game/Test/M": rev}))
         with self.assertRaises(agent.AgentError):
             agent.validate_request(dict(self.texture, replace=True, expected_revisions={"/Game/Test/T": rev}))
+
+    def test_skeletal_validation(self):
+        self.assertIn(self.skeletal["action"], agent.LIVE_BATCH)
+        agent.validate_request(dict(self.skeletal, skeleton="/Game/Skeleton", create_physics_asset=True,
+                                    options={"uniform_scale": 2}, materials={"Body": "/Game/M_Body"}))
+        for invalid in (dict(asset="/Engine/X"), dict(skeleton="Bad"), dict(create_physics_asset=1),
+                        dict(combine_meshes=False), dict(lods="from_file"), dict(options={"nanite": True}),
+                        dict(replace=True, expected_revisions={"/Game/Test/SK_Test": "a" * 40})):
+            with self.subTest(invalid=invalid), self.assertRaises(agent.AgentError):
+                agent.validate_request(dict(self.skeletal, **invalid))
 
     def test_mesh_validation(self):
         agent.validate_request(dict(self.mesh, destination="/Game", materials={"M": "/Game/MI"},

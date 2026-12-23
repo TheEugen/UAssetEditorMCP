@@ -1,8 +1,8 @@
-# UAsset Agent JSON protocol, version 36
+# UAsset Agent JSON protocol, version 37
 
 ### Working with Unreal Editor open on Win64
 
-Use the protocol 36 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
+Use the protocol 37 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
 
 ```ini
 [UAssetAgent]
@@ -106,7 +106,7 @@ Bake a saved binding via `animation_bake_control_rig` with the new clip `asset`,
 
 ### Import FBX meshes and PNG textures on Win64
 
-Both tools perform a real import into temporary packages by default. Check the returned measurements, then repeat with `dry_run:false` and the returned `source_sha256` to pin the input. The Python client supplies the action for MCP calls. For CLI requests use the full JSON shown below.
+All import tools perform a real import into temporary packages by default. Check the returned measurements, then repeat with `dry_run:false` and the returned `source_sha256` to pin the input. The Python client supplies the action for MCP calls. For CLI requests use the full JSON shown below.
 
 The commandlet reads local files under `F:/pp-blender-agentic` by default. To replace that list, configure the project's `Config/DefaultEngine.ini`. Add one entry for each trusted directory.
 
@@ -117,6 +117,26 @@ The commandlet reads local files under `F:/pp-blender-agentic` by default. To re
 ```
 
 The commandlet verifies the final Windows file handle against the allowed directories, rejects parent traversal and checks the optional SHA-256 before importing a private copy under the project's Saved directory. Source files must be smaller than 2 GiB. Keep delivery folders separate from project output.
+
+#### Skeletal meshes
+
+Call `blueprint_import_skeletal_mesh` with a full destination package. Supply a skinned FBX that produces one mesh. The tool imports base geometry and weights and skips animation, morph targets, additional LODs, textures and embedded materials.
+
+```json
+{
+  "action": "import_skeletal_mesh",
+  "asset": "/Game/Cast/SK_Captain",
+  "source": "D:/Art/Deliveries/SK_Captain.fbx",
+  "create_physics_asset": true,
+  "options": {"uniform_scale": 1, "convert_scene": true, "force_front_x": false, "normals": "import"}
+}
+```
+
+By default a new mesh gets a sibling `_Skeleton`. Supply `"skeleton":"/Game/Cast/SK_Captain_Skeleton"` to share a saved project skeleton. Every imported bone must exist with the same parent. The shared skeleton stays unchanged. Set `create_physics_asset` to generate a sibling `_PhysicsAsset` with bodies. Generated packages must be new. A collision or failed generation stops the entire import.
+
+The result includes `skeleton`, `physics_asset`, `physics_bodies`, `bones`, `vertices`, `triangles`, `uv_channels`, `material_slots` and the mesh revision. The same fields are available from `blueprint_asset_inspect`. Supply `materials` as a map from exact slot names to saved material packages. Normal import modes match static meshes.
+
+Replacing a mesh requires `replace:true` and the mesh's `expected_revision`. This replaces the mesh package, including any custom mesh edits. It reuses the existing skeleton and physics asset by default and carries over materials by slot name. Generated dependencies are never overwritten.
 
 #### Static meshes
 

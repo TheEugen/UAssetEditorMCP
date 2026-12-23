@@ -28,10 +28,11 @@ removed. Struct field types and defaults can also be edited. These edits preview
 changes to saved consumers and require the preview revision map when publishing
 a change across several packages.
 
-On Win64, [protocol 34](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
-supports FBX static mesh import, PNG texture import, mesh measurements and material
-slot editing. Use `"lods":"from_file"` to preserve authored FBX detail levels.
-Both import tools preview by default. Configure trusted import
+On Win64, [protocol 37](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
+supports static and skeletal FBX import, PNG texture import, mesh measurements and material
+slot editing. Skeletal meshes can share a skeleton or generate one, with optional physics bodies.
+Use `"lods":"from_file"` to preserve authored static mesh detail levels.
+All import tools preview by default. Configure trusted import
 folders in the project's `DefaultEngine.ini`.
 
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
@@ -64,7 +65,7 @@ Project content plugins use their Unreal mount names. For example, list Blueprin
 
 ### Use an open editor on Win64
 
-With protocol 36, start Unreal Editor with `-UAssetAgentLive` or set
+With protocol 37, start Unreal Editor with `-UAssetAgentLive` or set
 `LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini`
 and restart Unreal. The same MCP calls now inspect Blueprint graphs and components
 in memory and can publish imports, level edits, maintenance, Control Rig and
@@ -205,6 +206,7 @@ configuration, replacing the project, engine and Python paths. Keep this repo
 alongside the plugin; the Python server reads its bundled protocol document.
 
 The server exposes `blueprint_protocol`, `blueprint_list`, `blueprint_compile`,
+`blueprint_import_static_mesh`, `blueprint_import_skeletal_mesh`, `blueprint_import_texture`,
 `blueprint_inspect`, `blueprint_components`, `blueprint_redirectors`,
 `blueprint_functions`, `blueprint_create`, `blueprint_apply`, `blueprint_delete_asset`,
 `blueprint_fixup_redirectors`, `blueprint_material_inspect`, `blueprint_material_apply`,

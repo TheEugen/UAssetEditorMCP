@@ -1,4 +1,7 @@
 // Imports use an isolated factory package. Nothing is published until the whole file passes preflight.
+template<typename T>
+static void DescribeMeshSlots(const TArray<T>& Materials, const FJson& Out);
+
 static void DescribeStaticMesh(UStaticMesh* Mesh, const FJson& Out)
 {
     FStaticMeshCompilingManager::Get().FinishCompilation({Mesh});
@@ -33,8 +36,35 @@ static void DescribeStaticMesh(UStaticMesh* Mesh, const FJson& Out)
     Collision->SetNumberField(TEXT("simple_shapes"), Body ? Body->AggGeom.GetElementCount() : 0);
     Collision->SetBoolField(TEXT("complex_as_simple"), Body && Body->CollisionTraceFlag == CTF_UseComplexAsSimple);
     Out->SetObjectField(TEXT("collision"), Collision);
+    DescribeMeshSlots(Mesh->GetStaticMaterials(), Out);
+}
+
+static void DescribeSkeletalMesh(USkeletalMesh* Mesh, const FJson& Out)
+{
+    FSkinnedAssetCompilingManager::Get().FinishCompilation({Mesh});
+    const FSkeletalMeshModel* Model = Mesh->GetImportedModel();
+    const FSkeletalMeshLODModel* Base = Model && Model->LODModels.Num() ? &Model->LODModels[0] : nullptr;
+    Out->SetNumberField(TEXT("lods"), Model ? Model->LODModels.Num() : 0);
+    Out->SetNumberField(TEXT("vertices"), Base ? Base->NumVertices : 0);
+    Out->SetNumberField(TEXT("triangles"), Base ? Base->IndexBuffer.Num() / 3 : 0);
+    Out->SetNumberField(TEXT("uv_channels"), Base ? Base->NumTexCoords : 0);
+    Out->SetNumberField(TEXT("bones"), Mesh->GetRefSkeleton().GetRawBoneNum());
+    Out->SetNumberField(TEXT("physics_bodies"), Mesh->GetPhysicsAsset() ? Mesh->GetPhysicsAsset()->SkeletalBodySetups.Num() : 0);
+    auto DescribeDependency = [&](const TCHAR* Key, const UObject* Dependency)
+    {
+        if (Dependency) { Out->SetStringField(Key, Dependency->GetOutermost()->GetName()); }
+        else { Out->SetField(Key, MakeShared<FJsonValueNull>()); }
+    };
+    DescribeDependency(TEXT("skeleton"), Mesh->GetSkeleton());
+    DescribeDependency(TEXT("physics_asset"), Mesh->GetPhysicsAsset());
+    DescribeMeshSlots(Mesh->GetMaterials(), Out);
+}
+
+template<typename T>
+static void DescribeMeshSlots(const TArray<T>& Materials, const FJson& Out)
+{
     TArray<TSharedPtr<FJsonValue>> Slots;
-    for (const FStaticMaterial& Entry : Mesh->GetStaticMaterials())
+    for (const auto& Entry : Materials)
     {
         FJson Slot = MakeShared<FJsonObject>();
         Slot->SetNumberField(TEXT("index"), Slots.Num());
@@ -232,11 +262,11 @@ static void ConfigureLods(UStaticMesh* Mesh, int32 Count, const FJson& Request)
     FStaticMeshCompilingManager::Get().FinishCompilation({Mesh});
 }
 
-static UFbxFactory* StaticMeshFactory(const FJson& Request, bool Combine, bool ImportLods)
+static UFbxFactory* MeshFactory(const FJson& Request, bool Combine, bool ImportLods, bool Skeletal)
 {
     const FJson Options = Request->HasField(TEXT("options")) ? Object(Request, TEXT("options")) : MakeShared<FJsonObject>();
-    const TSet<FString> Keys = {TEXT("uniform_scale"), TEXT("convert_scene"), TEXT("force_front_x"), TEXT("normals"),
-        TEXT("auto_collision"), TEXT("nanite"), TEXT("lightmap_uvs")};
+    TSet<FString> Keys = {TEXT("uniform_scale"), TEXT("convert_scene"), TEXT("force_front_x"), TEXT("normals")};
+    if (!Skeletal) { Keys.Append({TEXT("auto_collision"), TEXT("nanite"), TEXT("lightmap_uvs")}); }
     for (const auto& Pair : Options->Values) { Require(Keys.Contains(Pair.Key), TEXT("Unknown mesh option: ") + Pair.Key); }
     double Scale = 1;
     Require(!Options->HasField(TEXT("uniform_scale")) || (Options->HasTypedField<EJson::Number>(TEXT("uniform_scale")) &&
@@ -248,15 +278,27 @@ static UFbxFactory* StaticMeshFactory(const FJson& Request, bool Combine, bool I
     Factory->SetDetectImportTypeOnImport(false);
     UFbxImportUI* UI = Factory->ImportUI;
     UI->bAutomatedImportShouldDetectType = false;
-    UI->MeshTypeToImport = FBXIT_StaticMesh;
-    UI->OriginalImportType = FBXIT_StaticMesh;
+    UI->MeshTypeToImport = Skeletal ? FBXIT_SkeletalMesh : FBXIT_StaticMesh;
+    UI->OriginalImportType = UI->MeshTypeToImport;
     UI->bImportMesh = true;
-    UI->bImportAsSkeletal = false;
+    UI->bImportAsSkeletal = Skeletal;
     UI->bImportAnimations = false;
     UI->bImportMaterials = false;
     UI->bImportTextures = false;
     UI->bOverrideFullName = Combine;
-    UFbxStaticMeshImportData* Data = UI->StaticMeshImportData;
+    UFbxMeshImportData* Data = UI->StaticMeshImportData;
+    if (Skeletal)
+    {
+        // Never let the importer merge bones or change metadata on a shared skeleton.
+        UI->Skeleton = nullptr;
+        UI->PhysicsAsset = nullptr;
+        UI->bCreatePhysicsAsset = Boolean(Request, TEXT("create_physics_asset"));
+        UI->SkeletalMeshImportData->ImportContentType = FBXICT_All;
+        UI->SkeletalMeshImportData->bImportMorphTargets = false;
+        UI->SkeletalMeshImportData->bUpdateSkeletonReferencePose = false;
+        UI->SkeletalMeshImportData->bUseT0AsRefPose = false;
+        Data = UI->SkeletalMeshImportData;
+    }
     Data->ImportUniformScale = static_cast<float>(Scale);
     Data->ImportRotation = FRotator::ZeroRotator;
     Data->ImportTranslation = FVector::ZeroVector;
@@ -266,20 +308,22 @@ static UFbxFactory* StaticMeshFactory(const FJson& Request, bool Combine, bool I
     Data->bTransformVertexToAbsolute = true;
     Data->bBakePivotInVertex = false;
     Data->bImportMeshLODs = ImportLods;
+    Data->NormalImportMethod = Normals == TEXT("compute") ? FBXNIM_ComputeNormals :
+        Normals == TEXT("import_tangents") ? FBXNIM_ImportNormalsAndTangents : FBXNIM_ImportNormals;
+    if (Skeletal) { return Factory; }
+    UFbxStaticMeshImportData* StaticData = UI->StaticMeshImportData;
     if (ImportLods)
     {
         UI->bAutoComputeLodDistances = true;
         UI->LodNumber = 0;
         UI->MinimumLodNumber = 0;
-        Data->StaticMeshLODGroup = NAME_None;
+        StaticData->StaticMeshLODGroup = NAME_None;
     }
-    Data->bCombineMeshes = Combine;
-    Data->bOneConvexHullPerUCX = true;
-    Data->bAutoGenerateCollision = Boolean(Options, TEXT("auto_collision"));
-    Data->bBuildNanite = Boolean(Options, TEXT("nanite"));
-    Data->bGenerateLightmapUVs = Boolean(Options, TEXT("lightmap_uvs"));
-    Data->NormalImportMethod = Normals == TEXT("compute") ? FBXNIM_ComputeNormals :
-        Normals == TEXT("import_tangents") ? FBXNIM_ImportNormalsAndTangents : FBXNIM_ImportNormals;
+    StaticData->bCombineMeshes = Combine;
+    StaticData->bOneConvexHullPerUCX = true;
+    StaticData->bAutoGenerateCollision = Boolean(Options, TEXT("auto_collision"));
+    StaticData->bBuildNanite = Boolean(Options, TEXT("nanite"));
+    StaticData->bGenerateLightmapUVs = Boolean(Options, TEXT("lightmap_uvs"));
     return Factory;
 }
 
@@ -308,7 +352,20 @@ static void PublishImports(TArray<FImportOutput>& Outputs, const FString& Scratc
             Require(Item.Previous->Rename(nullptr, GetTransientPackage(), Flags), TEXT("Cannot detach old asset"));
         }
         Require(Item.Asset->Rename(*Name, Target, Flags), TEXT("Cannot assign imported package"));
-        Item.Staged = Scratch / (Name + TEXT(".uasset"));
+    }
+    // Resolve every cross-package reference, including soft preview meshes, before saving.
+    for (FImportOutput& Item : Outputs)
+    {
+        UPackage* Target = Item.Asset->GetOutermost();
+        if (USkeletalMesh* Mesh = Cast<USkeletalMesh>(Item.Asset))
+        {
+            for (const FImportOutput& Related : Outputs)
+            {
+                if (Related.Asset == Mesh->GetSkeleton()) { Mesh->GetSkeleton()->SetPreviewMesh(Mesh); }
+                if (Related.Asset == Mesh->GetPhysicsAsset()) { Mesh->GetPhysicsAsset()->SetPreviewMesh(Mesh); }
+            }
+        }
+        Item.Staged = Scratch / (Item.Asset->GetName() + TEXT(".uasset"));
         FSavePackageArgs Save;
         Save.TopLevelFlags = RF_Public | RF_Standalone;
         Save.SaveFlags = SAVE_NoError;
@@ -368,8 +425,11 @@ static void PublishImports(TArray<FImportOutput>& Outputs, const FString& Scratc
     Response->SetBoolField(TEXT("saved"), true);
 }
 
+#include "UAssetAgentSkeletalImport.inl"
+
 static void ImportAction(const FString& Action, const FJson& Request, const FJson& Response)
 {
+    const bool Skeletal = Action == TEXT("import_skeletal_mesh");
     const bool MeshImport = Action == TEXT("import_static_mesh");
     const bool Dry = Boolean(Request, TEXT("dry_run"), true);
     const bool Replace = Boolean(Request, TEXT("replace"));
@@ -381,12 +441,12 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Source.ReplaceInline(TEXT("\\"), TEXT("/"));
     const FString Destination = MeshImport ? String(Request, TEXT("destination")) : PackagePath(Request);
     const FString Name = MeshImport ? FPaths::GetBaseFilename(Source) : FPackageName::GetLongPackageAssetName(Destination);
-    const FString Kind = MeshImport ? FString() : String(Request, TEXT("kind"));
+    const FString Kind = MeshImport || Skeletal ? FString() : String(Request, TEXT("kind"));
     const bool Flip = Boolean(Request, TEXT("flip_green"));
-    Require(MeshImport || Kind == TEXT("color") || Kind == TEXT("normal") || Kind == TEXT("masks"), TEXT("Invalid texture kind"));
+    Require(MeshImport || Skeletal || Kind == TEXT("color") || Kind == TEXT("normal") || Kind == TEXT("masks"), TEXT("Invalid texture kind"));
     Require(!Flip || Kind == TEXT("normal"), TEXT("flip_green requires a normal map"));
     Require(IsProjectContentPath(Destination, MeshImport), TEXT("Invalid project destination"));
-    Require(Source.EndsWith(MeshImport ? TEXT(".fbx") : TEXT(".png")), TEXT("Expected an FBX mesh or PNG texture"));
+    Require(Source.EndsWith(MeshImport || Skeletal ? TEXT(".fbx") : TEXT(".png")), TEXT("Expected an FBX mesh or PNG texture"));
     const FJson Materials = Request->HasField(TEXT("materials")) ? Object(Request, TEXT("materials")) : MakeShared<FJsonObject>();
     const FJson Expected = Request->HasField(TEXT("expected_revisions")) ? Object(Request, TEXT("expected_revisions")) : MakeShared<FJsonObject>();
     Require(!(Request->HasField(TEXT("expected_revision")) && Request->HasField(TEXT("expected_revisions"))),
@@ -394,13 +454,13 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Response->SetBoolField(TEXT("dry_run"), Dry);
     TArray<uint8> Bytes;
     ReadImportSource(Source, Request, Response, Bytes);
-    const bool Alpha = !MeshImport && PngHasAlpha(Bytes);
+    const bool Alpha = !MeshImport && !Skeletal && PngHasAlpha(Bytes);
     const FString Id = FGuid::NewGuid().ToString(EGuidFormats::Digits);
     const FString Scratch = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("UAssetAgent") / Id);
     IFileManager& Files = IFileManager::Get();
     Require(Files.MakeDirectory(*Scratch, true), TEXT("Cannot create import workspace"));
     ON_SCOPE_EXIT { Files.DeleteDirectory(*Scratch, false, true); };
-    const FString Copy = Scratch / (MeshImport ? TEXT("source.fbx") : TEXT("source.png"));
+    const FString Copy = Scratch / (MeshImport || Skeletal ? TEXT("source.fbx") : TEXT("source.png"));
     Require(FFileHelper::SaveArrayToFile(Bytes, *Copy), TEXT("Cannot stage import source"));
     Bytes.Empty();
     const FString Temp = TEXT("/Game/__UAssetAgent_") + Id;
@@ -410,12 +470,14 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Task->Filename = Copy;
     UFactory* Factory;
     TMap<FName, FImportLodGroup> Groups;
-    if (MeshImport)
+    if (MeshImport || Skeletal)
     {
+        Require(!Skeletal || (Combine && !Request->HasField(TEXT("combine_meshes")) &&
+            !Request->HasField(TEXT("expected_revisions"))), TEXT("Expected a single skeletal mesh"));
         if (FromFile) { Groups = ReadLodGroups(Copy); }
         if (!Groups.IsEmpty()) { Combine = false; }
         if (Combine) { ValidName(Name); }
-        Factory = StaticMeshFactory(Request, Combine, !Groups.IsEmpty());
+        Factory = MeshFactory(Request, Combine, !Groups.IsEmpty(), Skeletal);
     }
     else
     {
@@ -425,7 +487,7 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
         Factory = TextureFactory;
     }
     Factory->SetAssetImportTask(Task);
-    UClass* Type = MeshImport ? UStaticMesh::StaticClass() : UTexture2D::StaticClass();
+    UClass* Type = Skeletal ? USkeletalMesh::StaticClass() : MeshImport ? UStaticMesh::StaticClass() : UTexture2D::StaticClass();
     const int32 Warnings = GWarn->GetNumWarnings(), Errors = GWarn->GetNumErrors();
     ON_SCOPE_EXIT
     {
@@ -484,7 +546,11 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
             Require(Item.Previous->GetClass() == Type, TEXT("Replacement class mismatch"));
             ++Replaced;
         }
-        if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
+        if (Skeletal)
+        {
+            PrepareSkeletalImport(Outputs, Request, Response, Source, Temp, Materials, UsedSlots);
+        }
+        else if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
         {
             FStaticMeshCompilingManager::Get().FinishCompilation({Mesh});
             if (Grouped) { ConfigureLods(Mesh, Group.Count, Request); }

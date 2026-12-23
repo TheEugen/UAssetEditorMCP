@@ -74,6 +74,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         Response->SetStringField(TEXT("class"), Asset->GetClass()->GetPathName());
         if (Niagara) { Niagara->Describe(Asset, *Response); }
         if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset)) { DescribeStaticMesh(Mesh, Response); }
+        if (USkeletalMesh* Mesh = Cast<USkeletalMesh>(Asset)) { DescribeSkeletalMesh(Mesh, Response); }
         if (UTexture2D* Texture = Cast<UTexture2D>(Asset)) { DescribeTexture(Texture, Response); }
         if (UAnimSequence* Sequence = Cast<UAnimSequence>(Asset)) { DescribeSequence(Sequence, Response); }
         if (UAnimMontage* Montage = Cast<UAnimMontage>(Asset))

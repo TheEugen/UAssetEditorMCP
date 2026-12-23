@@ -16,7 +16,8 @@ import sys
 import time
 import uuid
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
+PROTOCOL_VERSION = 37
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
 MOTION_READ = {"animation_inspect_skeleton", "animation_inspect_controls", "animation_preview",
@@ -25,7 +26,7 @@ MOTION_WRITE = {"animation_create_sequence", "animation_set_bone_keys", "animati
                 "sequence_create", "sequence_apply"}
 LIVE_BATCH = MOTION_WRITE | {"asset_apply", "asset_create", "material_apply", "level_apply", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
-                             "import_static_mesh", "import_texture"}
+                             "import_static_mesh", "import_skeletal_mesh", "import_texture"}
 DISK_QUERIES = frozenset(MOTION_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
                           "find_path", "diff", "asset_inspect", "material_inspect", "level_inspect", "compile"})
 
@@ -50,14 +51,15 @@ def is_project_package_path(path, *, allow_root=False):
             and not any(c in "\\:*?\"<>|' ,.&!~@#" or ord(c) < 32 for c in path))
 
 
-IMPORT_ACTIONS = {"import_static_mesh", "import_texture"}
+IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_texture"}
 MESH_FLAGS = ("convert_scene", "force_front_x", "auto_collision", "nanite", "lightmap_uvs")
 NORMAL_METHODS = ("import", "compute", "import_tangents")
 TEXTURE_KINDS = ("color", "normal", "masks")
 
 
 def validate_import(request):
-    mesh = request["action"] == "import_static_mesh"
+    skeletal = request["action"] == "import_skeletal_mesh"
+    mesh = skeletal or request["action"] == "import_static_mesh"
     source = request.get("source")
     suffix = ".fbx" if mesh else ".png"
     if not isinstance(source, str) or not source.lower().endswith(suffix) or "\0" in source:
@@ -80,7 +82,14 @@ def validate_import(request):
         if request.get("flip_green") and request["kind"] != "normal":
             raise AgentError("flip_green requires a normal map")
         return
-    if not is_project_package_path(request.get("destination"), allow_root=True):
+    if skeletal:
+        if {"destination", "combine_meshes", "expected_revisions", "lods", "lod_screen_sizes"} & request.keys():
+            raise AgentError("Skeletal import takes one asset path, without static mesh options")
+        if "skeleton" in request and not is_project_package_path(request["skeleton"]):
+            raise AgentError("skeleton must be a project package path")
+        if not isinstance(request.get("create_physics_asset", False), bool):
+            raise AgentError("create_physics_asset must be a boolean")
+    elif not is_project_package_path(request.get("destination"), allow_root=True):
         raise AgentError("destination must be a project content folder")
     if "lods" in request and request["lods"] != "from_file":
         raise AgentError("lods must be from_file")
@@ -91,8 +100,9 @@ def validate_import(request):
         ) or any(a <= b for a, b in zip(sizes, sizes[1:])):
             raise AgentError("lod_screen_sizes requires lods: from_file and 1-8 strictly decreasing numbers in [0, 1]")
     options = request.get("options", {})
-    if not isinstance(options, dict) or set(options).difference(MESH_FLAGS, ("uniform_scale", "normals")):
-        raise AgentError("Invalid static mesh options")
+    flags = ("convert_scene", "force_front_x") if skeletal else MESH_FLAGS
+    if not isinstance(options, dict) or set(options).difference(flags, ("uniform_scale", "normals")):
+        raise AgentError("Invalid mesh options")
     if any(key in options and not isinstance(options[key], bool) for key in MESH_FLAGS):
         raise AgentError("Mesh flags must be booleans")
     scale = options.get("uniform_scale", 1)
@@ -169,7 +179,7 @@ def validate_request(request):
             action not in {"inspect", "apply", "create"} or mode not in ("summary", "full") or
             not isinstance(request["include_components"], bool)):
         raise AgentError("include_components must be a boolean and requires summary or full")
-    if action in {"import_texture", "table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
+    if action in {"import_texture", "import_skeletal_mesh", "table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
         asset = request.get("asset", "")
         if not is_project_package_path(asset):
             raise AgentError("asset must be a package path such as /Game/Folder/Asset or /PluginName/Folder/Asset")
@@ -371,7 +381,7 @@ def live_exchange(inbox, fields, timeout):
     response = read_json(result.read_text(encoding="utf-8-sig"))
     result.unlink()
     if (not isinstance(response, dict) or type(response.get("ok")) is not bool
-            or not response.get("live_editor") or response.get("protocol_version") != 36):
+            or not response.get("live_editor") or response.get("protocol_version") != PROTOCOL_VERSION):
         raise AgentError("Unexpected editor response. Inspect before retrying.")
     return response
 
@@ -436,7 +446,7 @@ class Client:
             response["live_editor"] = True
             if not response["ok"] or response.get("dry_run"):
                 return response
-            if response.get("saved") or response.get("protocol_version") != 36:
+            if response.get("saved") or response.get("protocol_version") != PROTOCOL_VERSION:
                 raise AgentError("Unexpected live worker response. Inspect before retrying.")
             if not response.get("staged"):
                 if action in {"replace_references", "fixup_redirectors", "level_apply"}:
@@ -591,6 +601,13 @@ def tool_definitions():
     mesh_options.update(uniform_scale={"type": "number", "minimum": 1.17549436e-38, "maximum": 3.40282346e38, "default": 1},
                         normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
     specs = [
+        ("blueprint_import_skeletal_mesh", "Import one skinned FBX to a mesh package. Reuse a compatible skeleton or generate one, optionally create physics bodies. Preview before saving.",
+         {**import_fields, "asset": asset, "skeleton": asset,
+          "create_physics_asset": {"type": "boolean", "default": False},
+          "materials": {"type": "object", "additionalProperties": {"type": "string"}},
+          "options": {"type": "object", "additionalProperties": False,
+                      "properties": {k: mesh_options[k] for k in ("uniform_scale", "normals", "convert_scene", "force_front_x")}}},
+         ["source", "asset"]),
         ("blueprint_import_static_mesh", "Import FBX static meshes. Preview bounds, slots, UVs and collision before saving. Supply revisions to replace.",
          {**import_fields, "destination": {"type": "string", "description": "Project package folder"},
           "combine_meshes": {"type": "boolean", "default": True},

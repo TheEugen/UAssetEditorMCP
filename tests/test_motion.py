@@ -54,7 +54,7 @@ class MotionTests(unittest.TestCase):
         client.saved = Path("Saved")
         request = dict(action="sequence_create", asset="/Game/Cine", operations=[], dry_run=False)
         with patch.object(agent, "live_exchange", return_value=dict(ok=True)) as exchange, \
-                patch.object(client, "_commandlet", return_value=dict(ok=True, protocol_version=36)) as run:
+                patch.object(client, "_commandlet", return_value=dict(ok=True, protocol_version=agent.PROTOCOL_VERSION)) as run:
             with self.assertRaisesRegex(agent.AgentError, "publication plan"):
                 client._live(request, "session")
             run.assert_called_once_with(dict(request, action="stage_sequence_create"))
@@ -63,7 +63,7 @@ class MotionTests(unittest.TestCase):
     def test_editor_rejection_does_not_report_proposed_revision(self):
         client = object.__new__(agent.Client)
         client.timeout, client.project, client.saved = 10, Path("test.uproject"), Path("Saved")
-        result = dict(ok=True, protocol_version=36, staged={"/Game/Cine": {}}, logs="Runs/123", revision="a" * 40)
+        result = dict(ok=True, protocol_version=agent.PROTOCOL_VERSION, staged={"/Game/Cine": {}}, logs="Runs/123", revision="a" * 40)
         with patch.object(agent, "live_exchange", side_effect=[dict(ok=True), dict(ok=False, saved=False)]), \
                 patch.object(agent, "live_inbox", return_value="session"), \
                 patch.object(client, "_commandlet", return_value=result):

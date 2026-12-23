@@ -16,7 +16,7 @@ The installer copies the compiled DLL into `Plugins\UAssetAgent`, enables the pl
 
 3. Connect your MCP client to the extracted server.
 
-Protocol 36 uses the matching client, DLL and `Resources/motion.py`. Enable Unreal's Python Editor Script Plugin and Sequencer Scripting to author motion. For live editing on Win64, start the project with `-UAssetAgentLive` or set `LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini` and restart Unreal. Use one editor in a trusted local project. See [live editing and animation](docs/protocol.md).
+Protocol 37 uses the matching client, DLL and `Resources/motion.py`. Enable Unreal's Python Editor Script Plugin and Sequencer Scripting to author motion. For live editing on Win64, start the project with `-UAssetAgentLive` or set `LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini` and restart Unreal. Use one editor in a trusted local project. See [live editing and animation](docs/protocol.md).
 
 **Codex** — from the same PowerShell window:
 
