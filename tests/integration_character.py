@@ -79,6 +79,30 @@ def main():
     request("material_create", "already exists", **graph, dry_run=False)
     assert hashlib.sha1(file(material).read_bytes()).hexdigest() == master["revision"]
 
+    def assign(slot, target=material, error=None, dry_run=True):
+        return request("asset_apply", error, asset=mesh, expected_revision=saved["revision"], dry_run=dry_run,
+                       operations=[dict(op="set_material_slot", slot=slot, material=target)])
+
+    slots = saved["material_slots"]
+    expected = [dict(slots[0], material=material), *slots[1:]]
+    assign(len(slots), error="existing slot", dry_run=False)
+    assign(0, skeleton, error="Not a material", dry_run=False)
+    proposed = assign(slots[0]["name"])
+    assert not proposed["saved"] and proposed["material_slots"] == expected
+    assert hashlib.sha1(file(mesh).read_bytes()).hexdigest() == saved["revision"]
+    changed = assign(0, dry_run=False)
+    assert changed["saved"] and changed["revision"] != saved["revision"]
+    assert hashlib.sha1(Path(changed["backups"][mesh]).read_bytes()).hexdigest() == saved["revision"]
+    assign(0, error="Revision conflict", dry_run=False)
+    reopened = request("asset_inspect", asset=mesh)
+    assert reopened["material_slots"] == expected
+    for key in ("bones", "triangles", "skeleton", "physics_asset", "physics_bodies"):
+        assert reopened[key] == saved[key]
+    request(action, asset=mesh, source=source, replace=True, expected_revision=changed["revision"], dry_run=False)
+    reimported = request("asset_inspect", asset=mesh)
+    assert reimported["material_slots"] == expected and reimported["physics_asset"] == physics
+    assert reimported["skeleton"] == skeleton and original == file(skeleton).read_bytes()
+
 
 if __name__ == "__main__":
     main()

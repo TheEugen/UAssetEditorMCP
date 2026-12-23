@@ -186,10 +186,21 @@ When the destination already exists, inspect it first and include `replace:true`
 
 #### Material slot editing
 
-To edit a saved mesh, use `blueprint_asset_apply` with the inspected revision and this operation. Use a zero-based integer instead of a name to select by index.
+Read `material_slots` and `revision` from `blueprint_asset_inspect` on a saved static or skeletal mesh. Use `blueprint_asset_apply` with that `expected_revision` and this operation. Supply a material or material instance package. Select an existing slot by exact name or zero-based integer index. Duplicate names require an index.
 
 ```json
 {"op":"set_material_slot","slot":"M_CannonballChain","material":"/Game/Polynesien/Item/Cannonballs/Material/MI_CannonballChain"}
+```
+
+For example, after creating the captain material, preview a skeletal mesh assignment with this CLI request. Replace the revision with the inspection result. Check the returned slots and repeat with `dry_run:false` to save. The operation retains imported slot names, UV data and section mappings. It changes the asset's default material, so component overrides still take precedence.
+
+```json
+{
+  "action":"asset_apply",
+  "asset":"/Game/Cast/SK_Captain",
+  "expected_revision":"<mesh revision>",
+  "operations":[{"op":"set_material_slot","slot":0,"material":"/Game/Cast/M_Captain"}]
+}
 ```
 
 #### Textures

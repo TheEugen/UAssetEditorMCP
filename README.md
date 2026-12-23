@@ -39,6 +39,12 @@ Use [blueprint_material_create](docs/protocol.md#master-materials-protocol-37)
 to build a master material with parameter nodes, packed texture channels,
 arithmetic, interpolation and static switches. Preview compiles the shaders.
 Inspect the saved graph with `blueprint_material_inspect`.
+Use `blueprint_asset_apply` with [set_material_slot](docs/protocol.md#material-slot-editing)
+to assign a material or instance by name or index on a static or skeletal mesh.
+
+To exercise the full character workflow, run
+`python tests/integration_character.py --engine <UE-root> --project <disposable.uproject> --source <skinned.fbx>`
+on Win64. Use a trusted FBX with named material slots and bones large enough for physics generation.
 
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
 properties and a revision. Use `blueprint_asset_apply` to update a property or

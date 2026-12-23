@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 (protocol 37)
+
+- Import a skinned FBX on Win64, reuse a compatible skeleton or generate one, and optionally generate a physics asset.
+- Build and inspect master materials with parameter nodes, texture channels, math, static switches and SM5 shader validation.
+- Assign materials by name or index on saved skeletal meshes and preserve assignments by name on replacement.
+
 ## Unreleased — protocol 35
 
 - Opt in to live Blueprint and component inspection, creation and editing on Win64.

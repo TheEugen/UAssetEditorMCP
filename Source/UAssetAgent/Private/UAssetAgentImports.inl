@@ -114,15 +114,13 @@ static UMaterialInterface* SlotMaterial(const FString& Path)
     return Material;
 }
 
-static void SetMaterialSlot(UObject* Asset, const FJson& Op)
+template<typename T>
+static int32 ResolveMaterialSlot(const TArray<T>& Slots, const FJson& Op)
 {
-    UStaticMesh* Mesh = Cast<UStaticMesh>(Asset);
-    Require(Mesh != nullptr, TEXT("set_material_slot requires a static mesh"));
     int32 Index = INDEX_NONE;
     if (Op->HasTypedField<EJson::String>(TEXT("slot")))
     {
         const FString Name = String(Op, TEXT("slot"));
-        const auto& Slots = Mesh->GetStaticMaterials();
         for (int32 I = 0; I < Slots.Num(); ++I)
         {
             if (Slots[I].MaterialSlotName.ToString() == Name)
@@ -133,8 +131,25 @@ static void SetMaterialSlot(UObject* Asset, const FJson& Op)
         }
     }
     else if (Op->HasTypedField<EJson::Number>(TEXT("slot"))) { Index = Integer(Op, TEXT("slot")); }
-    Require(Mesh->GetStaticMaterials().IsValidIndex(Index), TEXT("Expected an existing slot name or zero-based index"));
-    Mesh->SetMaterial(Index, SlotMaterial(String(Op, TEXT("material"))));
+    Require(Slots.IsValidIndex(Index), TEXT("Expected an existing slot name or zero-based index"));
+    return Index;
+}
+
+static void SetMaterialSlot(UObject* Asset, const FJson& Op)
+{
+    if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
+    {
+        const int32 Index = ResolveMaterialSlot(Mesh->GetStaticMaterials(), Op);
+        Mesh->SetMaterial(Index, SlotMaterial(String(Op, TEXT("material"))));
+        return;
+    }
+    auto* Skeletal = Cast<USkeletalMesh>(Asset);
+    Require(Skeletal != nullptr, TEXT("set_material_slot requires a static or skeletal mesh"));
+    FSkinnedAssetCompilingManager::Get().FinishCompilation({Skeletal});
+    const int32 Index = ResolveMaterialSlot(Skeletal->GetMaterials(), Op);
+    UMaterialInterface* Material = SlotMaterial(String(Op, TEXT("material")));
+    // Keep imported names, UV data and per-LOD section mappings intact.
+    Skeletal->GetMaterials()[Index].MaterialInterface = Material;
 }
 
 #if PLATFORM_WINDOWS

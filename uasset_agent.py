@@ -696,7 +696,7 @@ def tool_definitions():
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
         ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset, including mesh dimensions, collision, material slots, texture settings, editable properties and revision.",
          {"asset": asset}, ["asset"]),
-        ("blueprint_asset_apply", "Edit mesh material slots, enum entries, struct definitions, reflected properties, structured array entries, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
+        ("blueprint_asset_apply", "Set static or skeletal mesh material slots by name or index. Edit enums, structs, properties, array entries, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
           "expected_revisions": {"type": "object", "description": "Enum/struct saves with consumers require the revisions map returned by preview.", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
