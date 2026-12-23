@@ -1,5 +1,31 @@
 static UK2Node* NewGraphNode(UBlueprint* BP, UEdGraph* Graph, const FString& Kind, const FJson& Op)
 {
+    if (Kind == TEXT("retarget_pose_from_mesh"))
+    {
+        Require(BP->IsA<UAnimBlueprint>() && Graph->GetSchema()->IsA<UAnimationGraphSchema>(),
+            TEXT("Retarget Pose From Mesh requires an animation pose graph"));
+        const FString Path = String(Op, TEXT("retargeter"));
+        Require(IsProjectContentPath(Path), TEXT("Expected an IK Retargeter package path: ") + Path);
+        Require(!Op->HasField(TEXT("use_attached_parent")) || Op->HasTypedField<EJson::Boolean>(TEXT("use_attached_parent")),
+            TEXT("use_attached_parent must be a boolean"));
+
+        // IKRigDeveloper registers this class at PreDefault when the optional IK Rig plugin is enabled.
+        UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/IKRigDeveloper.AnimGraphNode_RetargetPoseFromMesh"));
+        Require(Class && Class->IsChildOf(UAnimGraphNode_Base::StaticClass()),
+            TEXT("Retarget Pose From Mesh needs the IK Rig plugin. Enable it and restart Unreal Editor."));
+        auto* Node = NewObject<UAnimGraphNode_Base>(Graph, Class);
+        FStructProperty* Runtime = Node->GetFNodeProperty();
+        Require(Runtime != nullptr, TEXT("Missing Retarget Pose From Mesh runtime node"));
+        auto* Asset = FindFProperty<FObjectProperty>(Runtime->Struct, TEXT("IKRetargeterAsset"));
+        auto* Parent = FindFProperty<FBoolProperty>(Runtime->Struct, TEXT("bUseAttachedParent"));
+        Require(Asset && Parent, TEXT("Unsupported Retarget Pose From Mesh properties"));
+        UObject* Retargeter = LoadExactAsset(Path);
+        Require(Retargeter->IsA(Asset->PropertyClass), TEXT("Expected an IK Retargeter asset: ") + Path);
+        void* Data = Runtime->ContainerPtrToValuePtr<void>(Node);
+        Asset->SetObjectPropertyValue_InContainer(Data, Retargeter);
+        Parent->SetPropertyValue_InContainer(Data, Boolean(Op, TEXT("use_attached_parent"), true));
+        return Node;
+    }
     if (Kind == TEXT("layered_blend_per_bone"))
     {
         UAnimBlueprint* Anim = Cast<UAnimBlueprint>(BP);

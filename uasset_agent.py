@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 PROTOCOL_VERSION = 37
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
@@ -761,7 +761,7 @@ def tool_definitions():
         ("blueprint_inspect", "Inspect K2, Gameplay Ability, Editor Utility, Control Rig, Animation, Widget, Interface, Macro Library, Function Library or Lyra experience and item-definition Blueprints: graphs, pose links, animation bindings, widget trees, class defaults, owned subobjects and revision. summary omits nodes and pins; graph selects one graph.", {"asset": asset}, ["asset"]),
         ("blueprint_functions", "Discover callable functions and parameter types on a class, e.g. /Script/Engine.KismetSystemLibrary.",
          {"class": {"type": "string"}, "search": {"type": "string"}}, ["class"]),
-        ("blueprint_apply", "Edit and compile a Blueprint, including Gameplay Ability and Editor Utility subclasses. Control Rig uses the rig operations described by blueprint_protocol. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra item defaults and inventory fragments with set_fragment_property. Edit experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Enable LiveEditor on Win64 or close the project editor.",
+        ("blueprint_apply", "Edit and compile a Blueprint, including Gameplay Ability and Editor Utility subclasses. In an AnimGraph use add_node with kind retarget_pose_from_mesh and a retargeter package, then connect Pose to Output Pose (Result). Control Rig uses the rig operations described by blueprint_protocol. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra item defaults and inventory fragments with set_fragment_property. Edit experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Enable LiveEditor on Win64 or close the project editor.",
          {"asset": asset, "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "dry_run": {"type": "boolean"}}, ["asset", "operations", "expected_revision"]),
         ("blueprint_create", "Create a normal, animation, widget, interface, macro library or function library Blueprint with operations, compile and save. Function libraries default to the BlueprintFunctionLibrary parent. Animation requires skeleton or template:true and an AnimInstance parent; widget requires a UserWidget parent. Never overwrites assets.",

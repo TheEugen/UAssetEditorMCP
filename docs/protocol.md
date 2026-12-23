@@ -323,6 +323,40 @@ List a plugin with `{"action":"list","path":"/ShooterCore"}`. Inspect the return
 {"op":"recompile_niagara_system"}
 ```
 
+### Retarget Pose From Mesh
+
+Requires plugin version 2.2.1 or later and Unreal's IK Rig plugin. Inspect the
+Animation Blueprint with `blueprint_inspect`, `response_mode:"graph"` and
+`graph:"AnimGraph"`. Find the Output Pose node (class `AnimGraphNode_Root`).
+Use its `id` and the inspected revision in this `blueprint_apply` request.
+
+```json
+{
+  "asset": "/Game/Characters/Roan/ABP_Roan_Retarget",
+  "expected_revision": "<revision>",
+  "dry_run": true,
+  "response_mode": "graph",
+  "graph": "AnimGraph",
+  "operations": [
+    {"op":"add_node","graph":"AnimGraph","kind":"retarget_pose_from_mesh","id":"retarget","retargeter":"/Game/Characters/Roan/RTG_Manny_Roan","use_attached_parent":true,"x":-400,"y":0},
+    {"op":"connect","graph":"AnimGraph","from":{"node":"retarget","pin":"Pose"},"to":{"node":"<output-pose-guid>","pin":"Result"}}
+  ]
+}
+```
+
+`retargeter` is the package path of an existing IK Retargeter under a project
+content mount. Omit the object suffix. `use_attached_parent` defaults to true.
+If false, provide a source through `SourceMeshComponent` before compilation.
+Keep existing pose links unless you intend to replace them and explicitly set
+`replace:true` on `connect`.
+
+Check the preview diagnostics, `properties["Node.IKRetargeterAsset"]`,
+`properties["Node.bUseAttachedParent"]` and the `Pose` link. Repeat with
+`dry_run:false` and the same revision to compile and save. Inspect again to
+verify the saved graph. For an existing node, use `set_anim_node_property`
+with `Node.IKRetargeterAsset` (full object path) or `Node.bUseAttachedParent`
+(Unreal text `"True"` or `"False"`).
+
 ### Layered Blend per Bone
 
 In an animation pose graph, add the node with one or more branch-filter layers. Bones are validated when the AnimBP has a target skeleton. Each layer exposes a pose and a weight pin. Connect locomotion to `BasePose`, the emote to `BlendPoses_0`, and the node's `Pose` to the downstream pose input. Further layers are evaluated in array order.
@@ -838,6 +872,9 @@ and `functions` with `InitialUpdateFunction`, `BecomeRelevantFunction` and
 `UpdateFunction` (name or null). Runtime properties use paths such as
 `Node.Sequence`. Summary contains graph metadata and events, never full nodes
 or pin lists. Select nested graphs by their object path when names repeat.
+
+Use `add_node` in a pose graph for [Retarget Pose From Mesh](#retarget-pose-from-mesh)
+or [Layered Blend per Bone](#layered-blend-per-bone).
 
 ```json
 {"action":"inspect","asset":"/Game/Ship/ABP_Wheel","response_mode":"graph","graph":"AnimGraph"}

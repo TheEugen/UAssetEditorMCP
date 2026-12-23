@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1 (protocol 37)
+
+- Add Retarget Pose From Mesh to animation pose graphs with an IK Retargeter asset. Use Attached Parent defaults to true.
+
 ## 2.2.0 (protocol 37)
 
 - Import a skinned FBX on Win64, reuse a compatible skeleton or generate one, and optionally generate a physics asset.

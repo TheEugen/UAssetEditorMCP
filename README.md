@@ -46,6 +46,11 @@ To exercise the full character workflow, run
 `python tests/integration_character.py --engine <UE-root> --project <disposable.uproject> --source <skinned.fbx>`
 on Win64. Use a trusted FBX with named material slots and bones large enough for physics generation.
 
+With IK Rig enabled, use [Retarget Pose From Mesh](docs/protocol.md#retarget-pose-from-mesh)
+to drive a child mesh from its attached parent. To test preview, save and reload on
+an empty AnimGraph in a disposable project, run
+`python tests/integration_retarget.py --engine <UE-root> --disposable-project <copy.uproject> --pair /Game/ABP_Child /Game/RTG_Parent_Child`.
+
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
 properties and a revision. Use `blueprint_asset_apply` to update a property or
 array element and `blueprint_asset_create` to create a data asset. Both preview
