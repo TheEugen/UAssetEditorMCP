@@ -35,6 +35,11 @@ Use `"lods":"from_file"` to preserve authored static mesh detail levels.
 All import tools preview by default. Configure trusted import
 folders in the project's `DefaultEngine.ini`.
 
+Use [blueprint_material_create](docs/protocol.md#master-materials-protocol-37)
+to build a master material with parameter nodes, packed texture channels,
+arithmetic, interpolation and static switches. Preview compiles the shaders.
+Inspect the saved graph with `blueprint_material_inspect`.
+
 For non-Blueprint assets, `blueprint_asset_inspect` returns editable reflected
 properties and a revision. Use `blueprint_asset_apply` to update a property or
 array element and `blueprint_asset_create` to create a data asset. Both preview
@@ -209,7 +214,7 @@ The server exposes `blueprint_protocol`, `blueprint_list`, `blueprint_compile`,
 `blueprint_import_static_mesh`, `blueprint_import_skeletal_mesh`, `blueprint_import_texture`,
 `blueprint_inspect`, `blueprint_components`, `blueprint_redirectors`,
 `blueprint_functions`, `blueprint_create`, `blueprint_apply`, `blueprint_delete_asset`,
-`blueprint_fixup_redirectors`, `blueprint_material_inspect`, `blueprint_material_apply`,
+`blueprint_fixup_redirectors`, `blueprint_material_create`, `blueprint_material_inspect`, `blueprint_material_apply`,
 `blueprint_level_inspect`, `blueprint_level_apply`, `blueprint_references`,
 `blueprint_find_path`, and `blueprint_replace_references`. It uses stdio;
 it does not open a network listener. Set the agent's tool timeout high enough

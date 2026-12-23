@@ -37,6 +37,9 @@ static UObject* CreateReflectedAsset(const FString& Package, const FJson& Reques
     throw FFailure{TEXT("No headless asset factory for class: ") + ClassPath};
 }
 
+static void SaveStandaloneAsset(UObject* Asset, const FString& Package, const FString& Filename,
+    const FString& Before, const FJson& Response);
+
 static void ReflectedAssetAction(const FString& Action, const FJson& Request, const FJson& Response)
 {
     const FString Package = PackagePath(Request);
@@ -173,7 +176,13 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
     }
     Describe();
     if (DryRun) { return; }
-    if (Create)
+    SaveStandaloneAsset(Asset, Package, Filename, Before, Response);
+}
+
+static void SaveStandaloneAsset(UObject* Asset, const FString& Package, const FString& Filename,
+    const FString& Before, const FJson& Response)
+{
+    if (Before.IsEmpty())
     {
         Require(!FPackageName::DoesPackageExist(Package), TEXT("Target appeared during request"));
         Require(IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true), TEXT("Cannot create asset directory"));

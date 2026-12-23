@@ -162,6 +162,7 @@ class McpTests(unittest.TestCase):
         self.assertIn("blueprint_move_asset", names)
         self.assertTrue({"blueprint_asset_inspect", "blueprint_asset_apply", "blueprint_asset_create"} <= names)
         self.assertIn("blueprint_material_inspect", names)
+        self.assertIn("blueprint_material_create", names)
         self.assertIn("blueprint_material_apply", names)
         self.assertIn("blueprint_level_inspect", names)
         self.assertIn("blueprint_level_apply", names)

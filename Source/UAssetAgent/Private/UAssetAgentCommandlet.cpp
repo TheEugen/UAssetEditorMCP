@@ -86,6 +86,14 @@
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionAdd.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionOneMinus.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionStaticSwitchParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "MaterialShared.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
@@ -1639,6 +1647,7 @@ static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const
 #include "UAssetAgentImports.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
+#include "UAssetAgentMaterialGraph.inl"
 #include "UAssetAgentLevels.inl"
 #include "UAssetAgentReferences.inl"
 #include "UAssetAgentReplaceReferences.inl"
@@ -1728,6 +1737,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
     { ReferenceAction(Request, Response, Action == TEXT("find_path")); return; }
     if (Action == TEXT("level_inspect") || Action == TEXT("level_apply"))
     { LevelAction(Request, Response, Action == TEXT("level_apply")); return; }
+    if (Action == TEXT("material_create")) { CreateMaterialGraph(Request, Response); return; }
     if (Action == TEXT("material_inspect") || Action == TEXT("material_apply"))
     { MaterialInstanceAction(Request, Response, Action == TEXT("material_apply")); return; }
     if (Action == TEXT("delete_asset") || Action == TEXT("fixup_redirectors"))

@@ -56,6 +56,29 @@ def main():
     assert not file(other + "_Skeleton").exists() and original == file(skeleton).read_bytes()
     assert hashlib.sha1(file(mesh).read_bytes()).hexdigest() == saved["revision"]
 
+    material = root + "/M_Test"
+    graph = dict(asset=material, two_sided=True, blend_mode="masked", nodes=[
+        dict(id="Albedo", type="texture", texture="/Engine/EngineResources/WhiteSquareTexture"),
+        dict(id="Tint", type="vector", value=[.1, .4, .7, 1]),
+        dict(id="Color", type="multiply", a="Albedo", b="Tint"),
+        dict(id="UseTint", type="static_switch", a="Color", b="Albedo", value=True),
+        dict(id="Gloss", type="scalar", value=.3),
+        dict(id="Rough", type="one_minus", input="Gloss"),
+    ], outputs=dict(base_color="UseTint", roughness="Rough", metallic="Albedo.b", opacity_mask="Albedo.a"))
+    request("material_create", "inactive material output", **dict(graph, blend_mode="opaque"), dry_run=False)
+    preview = request("material_create", **graph)
+    assert not file(material).exists() and preview["shader_errors"] == []
+    master = request("material_create", **graph, dry_run=False)
+    assert master["saved"] and master["shader_errors"] == []
+    actual = request("material_inspect", asset=material)
+    for key in ("nodes", "outputs", "two_sided", "blend_mode", "skeletal_mesh", "revision"):
+        assert actual[key] == master[key], (key, actual[key], master[key])
+    assert len(actual["nodes"]) == len(graph["nodes"]) and actual["skeletal_mesh"]
+    assert actual["outputs"]["metallic"] == dict(node="Node_Albedo", output_index=3)
+    assert actual["outputs"]["opacity_mask"]["output_index"] == 4
+    request("material_create", "already exists", **graph, dry_run=False)
+    assert hashlib.sha1(file(material).read_bytes()).hexdigest() == master["revision"]
+
 
 if __name__ == "__main__":
     main()

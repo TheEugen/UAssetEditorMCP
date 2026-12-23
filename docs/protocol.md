@@ -1009,6 +1009,46 @@ blocks the save. An additive signature change can proceed when all affected
 callers compile. Run these checks through the normal revision-guarded dry run
 and repeat the same batch to save.
 
+## Master materials (protocol 37)
+
+Use `blueprint_material_create` to build a new default-lit surface material. Preview first. The tool wires and lays out the graph, compiles its default SM5 permutation and reports `shader_errors`. Repeat with `dry_run:false` to save a new package. Existing targets are rejected.
+
+```json
+{
+  "action": "material_create",
+  "asset": "/Game/Cast/M_Captain",
+  "skeletal_mesh": true,
+  "nodes": [
+    {"id":"Albedo","type":"texture","texture":"/Game/Cast/T_Captain_BaseColor"},
+    {"id":"Normal","type":"texture","texture":"/Game/Cast/T_Captain_Normal"},
+    {"id":"ORM","type":"texture","texture":"/Game/Cast/T_Captain_ORM"},
+    {"id":"Tint","type":"vector","value":[1,0.8,0.5,1]},
+    {"id":"Color","type":"multiply","a":"Albedo","b":"Tint"},
+    {"id":"UseTint","type":"static_switch","value":true,"a":"Color","b":"Albedo"}
+  ],
+  "outputs": {
+    "base_color":"UseTint", "normal":"Normal", "ambient_occlusion":"ORM.r",
+    "roughness":"ORM.g", "metallic":"ORM.b"
+  }
+}
+```
+
+List 1–256 nodes in dependency order. Each `id` must be a unique identifier. A link names an earlier node. For vectors and textures, the default is RGB and the suffixes `.r`, `.g`, `.b` and `.a` select channels. Parameter nodes use `id` as the parameter name unless given a unique `name`.
+
+| Node type | Required fields |
+|---|---|
+| `scalar` | Numeric `value` |
+| `vector` | Linear RGBA `value` array |
+| `texture` | Saved Texture2D package in `texture`. Unreal selects the sampler from its settings. |
+| `static_switch` | Boolean `value`, true link `a`, false link `b` |
+| `multiply`, `add` | Links `a` and `b` |
+| `lerp` | Links `a`, `b` and `alpha` |
+| `one_minus` | Link `input` |
+
+Other outputs include `specular`, `emissive`, `opacity_mask` for `blend_mode:"masked"` and `opacity` for `blend_mode:"translucent"`. Only active inputs are accepted. Defaults are `blend_mode:"opaque"`, `two_sided:false` and `skeletal_mesh:true`.
+
+Use `blueprint_material_inspect` on a saved master to read its revision, expressions, input connections and supported surface outputs. Links use Unreal object names and zero-based output indices. Generated expressions use the prefix `Node_`. Use the instance operations below to customize a saved material instance.
+
 ## Material instances (protocol 3)
 
 `blueprint_material_inspect` takes a saved Material Instance Constant package
