@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.0 (protocol 37)
+
+- Import UI PNGs with sRGB, preserved alpha, the UI texture group and virtual texture streaming disabled. Set `mipmaps: true` for downscaled HUD images. Import and inspection report the texture group, virtual texture streaming and mipmap settings.
+
 ## 2.3.0 (protocol 37)
 
 - Generate or replace lower LODs on saved static and skeletal meshes using LOD 0 as the source. Preview triangle counts and screen sizes, protect imported levels, and verify saved meshes in a fresh Unreal process.

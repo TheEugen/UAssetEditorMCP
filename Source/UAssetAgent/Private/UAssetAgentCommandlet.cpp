@@ -47,6 +47,8 @@
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "Engine/Texture.h"
+#include "DeviceProfiles/DeviceProfile.h"
+#include "DeviceProfiles/DeviceProfileManager.h"
 #include "Components/ActorComponent.h"
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"

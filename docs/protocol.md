@@ -267,8 +267,23 @@ Call `blueprint_import_texture` with a full destination **package**.
 | `color` | on | Default | Base color with optional alpha |
 | `normal` | off | Normalmap | DirectX by default. Set `flip_green:true` for the opposite convention. |
 | `masks` | off | Masks | Packed occlusion, roughness and metallic |
+| `ui` | on | EditorIcon (UserInterface2D) | HUD and widget images with optional alpha |
 
-Texture results include `package`, `revision`, `resolution` as [width, height], `srgb`, `compression`, `flip_green` and `has_alpha`.
+Version 2.4.0 adds `kind: "ui"`. It preserves source alpha, sets the texture group to `UI` and disables virtual texture streaming. UI mipmaps default to off. Set `mipmaps: true` to generate them with SimpleAverage for images that will be scaled down. Only UI imports accept `mipmaps`.
+
+To preview a HUD texture from an already configured import folder, call `blueprint_import_texture` with these arguments.
+
+```json
+{
+  "source": "F:/pp-design-agentic/KAN-258/Visual_Guideline/r05/ui/T_UI_Plank_Calm_01_Oak.png",
+  "asset": "/Game/UI/T_UI_Plank_Calm_01_Oak",
+  "kind": "ui",
+  "mipmaps": true,
+  "dry_run": true
+}
+```
+
+Texture imports and `blueprint_asset_inspect` report `package`, `revision`, `resolution` as [width, height], `srgb`, `compression`, `flip_green`, `has_alpha`, `virtual_texture_streaming`, `texture_group` and `mipmaps`. The `mipmaps` flag reports the generation setting, resolving inherited settings through the active device profile.
 
 #### Replacements and recovery
 
@@ -277,6 +292,8 @@ A new asset has a null preview revision. Existing assets require `replace:true` 
 All packages from one file are staged before publication. A failed publication rolls back already published packages and lists any failed recoveries in `rollback_failures`. Each rename requires the staging and destination directories to be on the same volume. A process crash or storage failure can interrupt recovery. Check files against backups before retrying.
 
 #### Integration test
+
+Run `python tests/integration_ui_textures.py --engine <UE-root> --project <disposable.uproject>` with an existing, allowlisted `Fixtures` folder in the disposable project. This tests UI alpha and mipmaps before and after replacement and reload. Add `--plank <path-to-T_UI_Plank_Calm_01_Oak.png>` to preview the 2048 × 128 KAN-258 PNG from an allowed folder.
 
 Run `python tests/integration_imports.py --engine <UE-root> --project <disposable.uproject>` with the plugin enabled and KAN-175 r01 available. For alpha, folder rejection, axis, UCX and rollback checks, add `--fixtures`. In that disposable project, allowlist both the delivery directory and the absolute path of its `Fixtures` folder. Place `Multi.fbx` there with two 20 cm cubes named `PositiveX` and `NegativeX` centred at X = 100 and -200 cm respectively and one matching UCX hull per cube.
 

@@ -31,6 +31,8 @@ a change across several packages.
 On Win64, [protocol 37](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
 supports static and skeletal FBX import, PNG texture import, mesh measurements and material
 slot editing. Skeletal meshes can share a skeleton or generate one, with optional physics bodies.
+For [HUD textures](docs/protocol.md#textures), use `"kind":"ui"` with
+`blueprint_import_texture`. Add `"mipmaps":true` when the HUD displays the image at a smaller size.
 Use `"lods":"from_file"` to preserve authored static mesh detail levels.
 After import, [regenerate_lods](docs/protocol.md#regenerate-mesh-lods) in
 `blueprint_asset_apply` can generate lower levels for static and skeletal meshes.

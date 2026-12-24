@@ -130,6 +130,17 @@ static void DescribeTexture(UTexture2D* Texture, const FJson& Out)
     Out->SetArrayField(TEXT("resolution"), {MakeShared<FJsonValueNumber>(Texture->Source.GetSizeX()),
         MakeShared<FJsonValueNumber>(Texture->Source.GetSizeY())});
     Out->SetBoolField(TEXT("srgb"), Texture->SRGB);
+    Out->SetBoolField(TEXT("virtual_texture_streaming"), Texture->VirtualTextureStreaming);
+    FString Group = StaticEnum<TextureGroup>()->GetNameStringByValue(Texture->LODGroup);
+    Group.RemoveFromStart(TEXT("TEXTUREGROUP_"));
+    Out->SetStringField(TEXT("texture_group"), Group);
+    TextureMipGenSettings MipMode = Texture->MipGenSettings;
+    if (MipMode == TMGS_FromTextureGroup)
+    {
+        const UTextureLODSettings* Settings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+        MipMode = Settings->GetTextureMipGenSettings(Texture->LODGroup);
+    }
+    Out->SetBoolField(TEXT("mipmaps"), MipMode != TMGS_NoMipmaps);
     Out->SetBoolField(TEXT("flip_green"), Texture->bFlipGreenChannel);
     Out->SetBoolField(TEXT("has_alpha"), Texture->CompressionForceAlpha || Texture->HasAlphaChannel());
     Out->SetStringField(TEXT("compression"), StaticEnum<TextureCompressionSettings>()->GetNameStringByValue(Texture->CompressionSettings).RightChop(3));
@@ -488,7 +499,11 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     const FString Name = MeshImport ? FPaths::GetBaseFilename(Source) : FPackageName::GetLongPackageAssetName(Destination);
     const FString Kind = MeshImport || Skeletal ? FString() : String(Request, TEXT("kind"));
     const bool Flip = Boolean(Request, TEXT("flip_green"));
-    Require(MeshImport || Skeletal || Kind == TEXT("color") || Kind == TEXT("normal") || Kind == TEXT("masks"), TEXT("Invalid texture kind"));
+    const bool UI = Kind == TEXT("ui");
+    Require(MeshImport || Skeletal || UI || Kind == TEXT("color") || Kind == TEXT("normal") || Kind == TEXT("masks"), TEXT("Invalid texture kind"));
+    Require(!Request->HasField(TEXT("mipmaps")) || (UI && Request->HasTypedField<EJson::Boolean>(TEXT("mipmaps"))),
+        TEXT("mipmaps requires a boolean and kind ui"));
+    const bool Mipmaps = Boolean(Request, TEXT("mipmaps"));
     Require(!Flip || Kind == TEXT("normal"), TEXT("flip_green requires a normal map"));
     Require(IsProjectContentPath(Destination, MeshImport), TEXT("Invalid project destination"));
     Require(Source.EndsWith(MeshImport || Skeletal ? TEXT(".fbx") : TEXT(".png")), TEXT("Expected an FBX mesh or PNG texture"));
@@ -626,12 +641,25 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
             UTexture2D* Texture = CastChecked<UTexture2D>(Asset);
             if (Texture->AssetImportData) { Texture->AssetImportData->UpdateFilenameOnly(Source); }
             Texture->PreEditChange(nullptr);
-            Texture->SRGB = Kind == TEXT("color");
-            Texture->CompressionSettings = Texture->SRGB ? TC_Default : Kind == TEXT("normal") ? TC_Normalmap : TC_Masks;
+            Texture->SRGB = UI || Kind == TEXT("color");
+            if (UI)
+            {
+                Texture->CompressionSettings = TC_EditorIcon; // UserInterface2D (RGBA)
+                Texture->LODGroup = TEXTUREGROUP_UI;
+                Texture->VirtualTextureStreaming = false;
+                Texture->MipGenSettings = Mipmaps ? TMGS_SimpleAverage : TMGS_NoMipmaps;
+            }
+            else
+            {
+                Texture->CompressionSettings = Texture->SRGB ? TC_Default : Kind == TEXT("normal") ? TC_Normalmap : TC_Masks;
+            }
             Texture->bFlipGreenChannel = Flip;
             Texture->CompressionNoAlpha = false;
             Texture->CompressionForceAlpha = Alpha;
             Texture->PostEditChange();
+            Require(!UI || (!Texture->VirtualTextureStreaming && Texture->SRGB && Texture->LODGroup == TEXTUREGROUP_UI &&
+                Texture->MipGenSettings == (Mipmaps ? TMGS_SimpleAverage : TMGS_NoMipmaps)),
+                TEXT("Unreal could not retain the requested UI texture settings"));
             DescribeTexture(Texture, Response);
             Response->SetBoolField(TEXT("has_alpha"), Alpha);
         }

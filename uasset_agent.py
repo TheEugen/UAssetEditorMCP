@@ -16,7 +16,7 @@ import sys
 import time
 import uuid
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 PROTOCOL_VERSION = 37
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
@@ -54,7 +54,7 @@ def is_project_package_path(path, *, allow_root=False):
 IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_texture"}
 MESH_FLAGS = ("convert_scene", "force_front_x", "auto_collision", "nanite", "lightmap_uvs")
 NORMAL_METHODS = ("import", "compute", "import_tangents")
-TEXTURE_KINDS = ("color", "normal", "masks")
+TEXTURE_KINDS = ("color", "normal", "masks", "ui")
 
 
 def validate_import(request):
@@ -68,7 +68,9 @@ def validate_import(request):
         digest = request["source_sha256"]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
             raise AgentError("source_sha256 must contain 64 hexadecimal digits")
-    for key in ("replace", "combine_meshes" if mesh else "flip_green"):
+    if "mipmaps" in request and (mesh or request.get("kind") != "ui"):
+        raise AgentError("mipmaps requires kind ui")
+    for key in ("replace", "combine_meshes" if mesh else "flip_green", "mipmaps"):
         if key in request and not isinstance(request[key], bool):
             raise AgentError(key + " must be a boolean")
     single, multiple = "expected_revision" in request, "expected_revisions" in request
@@ -78,7 +80,7 @@ def validate_import(request):
         if "lods" in request or "lod_screen_sizes" in request:
             raise AgentError("LOD options require a static mesh")
         if request.get("kind") not in TEXTURE_KINDS:
-            raise AgentError("kind must be color, normal or masks")
+            raise AgentError("kind must be color, normal, masks or ui")
         if request.get("flip_green") and request["kind"] != "normal":
             raise AgentError("flip_green requires a normal map")
         return
@@ -723,9 +725,11 @@ def tool_definitions():
           "materials": {"type": "object", "additionalProperties": {"type": "string"}},
           "expected_revisions": {"type": "object", "additionalProperties": import_fields["expected_revision"]}},
          ["source", "destination"]),
-        ("blueprint_import_texture", "Import a PNG as color, DirectX normal or packed masks. Defaults to a dry run.",
+        ("blueprint_import_texture", "Import a PNG as color, DirectX normal, packed masks or UI. Defaults to a dry run.",
          {**import_fields, "asset": asset, "kind": {"type": "string", "enum": list(TEXTURE_KINDS)},
-          "flip_green": {"type": "boolean", "default": False}}, ["source", "asset", "kind"]),
+          "flip_green": {"type": "boolean", "default": False},
+          "mipmaps": {"type": "boolean", "description": "UI only. Enable mipmaps for downscaled images. Defaults to false."}},
+         ["source", "asset", "kind"]),
         ("blueprint_table_inspect", "Inspect DataTable row schema and names, or read one named row. Use add_table_row or patch_table_row in blueprint_asset_apply.",
          {"asset": asset, "row": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
           "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, ["asset"]),

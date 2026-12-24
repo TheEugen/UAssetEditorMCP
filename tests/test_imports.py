@@ -14,7 +14,7 @@ class ImportTests(unittest.TestCase):
     texture = dict(action="import_texture", source="F:/pp-blender-agentic/Test.png", asset="/Game/Test/T", kind="color")
 
     def test_import_mcp_routes_and_defaults(self):
-        for request in (self.mesh, self.texture, self.skeletal):
+        for request in (self.mesh, self.texture, self.skeletal, dict(self.texture, kind="ui", mipmaps=True)):
             client = Mock()
             client.execute.return_value = {"ok": True, "saved": False}
             args = request.copy()
@@ -80,6 +80,21 @@ class ImportTests(unittest.TestCase):
                       [1, .5, .5], [.1, .2], [1 - i / 10 for i in range(9)]):
             with self.subTest(sizes=sizes), self.assertRaises(agent.AgentError):
                 agent.validate_request(dict(mesh, lod_screen_sizes=sizes))
+
+    def test_ui_texture(self):
+        props = next(t["inputSchema"]["properties"] for t in agent.tool_definitions()
+                     if t["name"] == "blueprint_import_texture")
+        self.assertIn("ui", props["kind"]["enum"])
+        self.assertEqual(props["mipmaps"]["type"], "boolean")
+        ui = dict(self.texture, kind="ui")
+        agent.validate_request(ui)
+        for enabled in (True, False):
+            agent.validate_request(dict(ui, mipmaps=enabled))
+        for invalid in (dict(ui, flip_green=True), dict(ui, mipmaps=1), dict(ui, mipmaps="true"),
+                        dict(ui, mipmaps=None), dict(self.texture, mipmaps=False),
+                        dict(self.mesh, mipmaps=True), dict(self.skeletal, mipmaps=True)):
+            with self.subTest(invalid=invalid), self.assertRaises(agent.AgentError):
+                agent.validate_request(invalid)
 
     def test_texture_validation(self):
         agent.validate_request(dict(self.texture, kind="normal", flip_green=True))
