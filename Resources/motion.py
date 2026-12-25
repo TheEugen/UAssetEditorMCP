@@ -198,9 +198,84 @@ def curve(keys, last, easing="linear"):
     return evaluate
 
 
-def trajectory(spec, last):
+def followed(spec, last, fps):
+    """Sample a moving actor, bone or socket once per clip frame. The result is baked into the edited clip."""
+    require(isinstance(spec, dict) and set(spec) <= {"sequence", "binding", "mesh", "clip", "actor", "socket", "offset", "start"},
+            "Invalid follow target")
+    start = number(spec.get("start", 0))
+    mesh = load(spec["mesh"], u.StreamableRenderAsset) if "mesh" in spec else None
+    clip = load(spec["clip"], u.AnimSequence) if "clip" in spec else None
+    shift = 0
+    if "sequence" in spec:
+        require(not {"mesh", "clip", "actor"} & set(spec), "A sequence binding supplies its own mesh, clip and motion")
+        ls = load(spec["sequence"], u.LevelSequence)
+        item = binding(ls, spec["binding"])
+        actor = item.get_object_template()
+        require(isinstance(actor, u.Actor), "follow requires a spawnable binding")
+        tracks = item.get_tracks()
+        moves = [s for t in tracks if isinstance(t, u.MovieScene3DTransformTrack) for s in t.get_sections()]
+        require(len(moves) <= 1 and not any(isinstance(t, u.MovieScene3DAttachTrack) for t in tracks),
+                "follow requires one transform section and no attachment")
+        rate = ls.get_display_rate()
+        lead = number(start) * rate.denominator / rate.numerator
+        if moves:
+            # Channels hold display frames. Evaluate at the clip's rate over the whole playback range.
+            values = [list(c.evaluate_keys(ls.get_playback_range(), u.FrameRate(fps, 1))) for c in moves[0].get_all_channels()[:9]]
+            count = min(map(len, values))
+            require(count, "Empty transform track")
+            def move(f):
+                row = [v[max(0, min(count-1, f + round(lead*fps)))] for v in values]
+                q = u.Rotator(roll=row[3], pitch=row[4], yaw=row[5]).quaternion()
+                return dict(translation=row[:3], rotation=[q.x, q.y, q.z, q.w], scale=row[6:])
+        else:
+            move = trajectory(None, last)
+        if isinstance(actor, u.SkeletalMeshActor):
+            mesh = actor.skeletal_mesh_component.get_skeletal_mesh_asset()
+            clips = [s for t in tracks if isinstance(t, u.MovieSceneSkeletalAnimationTrack) for s in t.get_sections()]
+            require(len(clips) <= 1, "follow requires at most one animation section. Bake the character first.")
+            if clips:
+                clip = clips[0].get_editor_property("params").get_editor_property("animation")
+                shift = lead - (clips[0].get_start_frame() - ls.get_playback_start()) * rate.denominator / rate.numerator
+        elif isinstance(actor, u.StaticMeshActor):
+            mesh = actor.static_mesh_component.get_editor_property("static_mesh")
+    else:
+        move = trajectory(spec.get("actor"), last)
+        shift = start / fps
+    socket = spec.get("socket")
+    place = trajectory(spec.get("offset"), last)
+    if socket is None:
+        return lambda f: compose(move(f), place(f))
+    require(isinstance(socket, str) and mesh, "A socket requires a mesh")
+    found = mesh.find_socket(socket)
+    local = IDENTITY
+    if found:
+        q = found.get_editor_property("relative_rotation").quaternion()
+        local = dict(translation=xyz(found.get_editor_property("relative_location")), rotation=[q.x, q.y, q.z, q.w],
+                     scale=xyz(found.get_editor_property("relative_scale")))
+    if isinstance(mesh, u.StaticMesh):
+        require(found, "Unknown socket " + socket)
+        return lambda f: compose(compose(move(f), local), place(f))
+    bone = str(found.get_editor_property("bone_name")) if found else socket
+    skeleton = mesh.get_editor_property("skeleton")
+    reference = skeleton.get_reference_pose()
+    require(bone in {str(b) for b in reference.get_bone_names()}, "Unknown bone or socket " + socket)
+    if clip:
+        require(clip.get_skeleton() == skeleton, "Incompatible follow clip")
+        info = timing(clip)
+        def pose(f):
+            return pose_at(clip, max(0, min(info["last_frame"], round((f/fps + shift)*info["fps"]))))
+    else:
+        def pose(f):
+            return reference
+    return lambda f: compose(compose(compose(move(f), component(pose(f), bone)), local), place(f))
+
+
+def trajectory(spec, last, fps=None):
     if spec is None:
         return lambda f: IDENTITY
+    if isinstance(spec, dict) and "follow" in spec:
+        require(fps and set(spec) == {"follow"}, "follow is unavailable for this field")
+        return followed(spec["follow"], last, fps)
     keys = spec if isinstance(spec, list) else [dict(spec, frame=0)]
     evaluate = curve(keys, last)
     return lambda f: {**IDENTITY, **evaluate(f)}
@@ -329,9 +404,12 @@ def constrain(clip, edit, actor, parents, last):
     release = frame(edit.get("release", 0), 0, hi-lo)
     weight = number(edit.get("weight", 1))
     require(0 <= weight <= 1, "Invalid constraint weight")
-    support = trajectory(edit.get("support"), last)
+    fps = timing(clip)["fps"]
+    require(float(fps).is_integer(), "Constraints require a whole frame rate")
+    fps = int(fps)
+    support = trajectory(edit.get("support"), last, fps)
     offset = trajectory(edit.get("offset"), last)
-    target = trajectory(edit["target"], last) if "target" in edit else None
+    target = trajectory(edit["target"], last, fps) if "target" in edit else None
     target_bone = edit.get("target_bone")
     require(target_bone is None or target_bone in parents, "Unknown target bone")
     require(not (target_bone and target), "Choose a bone or a transform")
@@ -572,8 +650,8 @@ def diagnose(req, info, bones, actor, evaluate):
         require(tolerance >= 0 and (kind != "grip" or "target" in c), "Supply a grip target and nonnegative tolerance")
         watched.add(c["bone"])
         checks.append(dict(bone=c["bone"], kind=kind, lo=lo, hi=hi, tolerance=tolerance,
-                           support=trajectory(c.get("support"), last),
-                           target=trajectory(c["target"], last) if "target" in c else None))
+                           support=trajectory(c.get("support"), last, int(fps)),
+                           target=trajectory(c["target"], last, int(fps)) if "target" in c else None))
     geometry = []
     available = set()
     for spec in req.get("checks", []):
@@ -777,6 +855,55 @@ def bake_binding(ls, item, world):
     return clip, timing(clip)
 
 
+def pole_position(pose, pair, bones):
+    """Place a pole control in the limb's bend plane, away from the line between its ends."""
+    names = pair["pole"]
+    require(isinstance(names, list) and len(names) == 3 and set(names) <= bones, "pole requires three rig bones")
+    distance = number(pair.get("distance", 50))
+    require(distance > 0, "pole distance must be positive")
+    a, b, c = [component(pose, n)["translation"] for n in names]
+    line = unit(sub(c, a))
+    along = sum(x*y for x, y in zip(sub(b, a), line))
+    bend = sub(b, [p + along*d for p, d in zip(a, line)])
+    if math.hypot(*bend) < .05:
+        require("axis" in pair, "The limb is straight. Supply axis as the bend direction in the middle bone's space.")
+        bend = rotate(component(pose, names[1])["rotation"], vector(pair["axis"]))
+    return [p + distance*d for p, d in zip(b, unit(bend))]
+
+
+def face_controls(op):
+    """Expand timed visemes and expressions to rig control keys. Unlisted mapped shapes return to rest."""
+    mapping = op["mapping"]
+    require(isinstance(mapping, dict) and mapping and isinstance(op["keys"], list) and op["keys"], "Missing face mapping or keys")
+    routes = {}
+    for shape, entry in mapping.items():
+        entry = dict(control=entry) if isinstance(entry, str) else entry
+        require(isinstance(entry, dict) and set(entry) <= {"control", "channel", "axis", "scale", "rest"}, "Invalid mapping for " + shape)
+        require("channel" not in entry or entry["channel"] in CHANNELS and "axis" in entry, "A transform channel requires an axis")
+        require(entry.get("axis", "X") in ("X", "Y", "Z"), "axis must be X, Y or Z")
+        routes[shape] = entry
+    slots = [(e["control"], e.get("channel"), e.get("axis")) for e in routes.values()]
+    require(len(set(slots)) == len(slots), "Two shapes drive the same control axis")
+    controls = {}
+    for key in op["keys"]:
+        values = key.get("values", {})
+        missing = sorted(set(values) - set(routes))
+        require(not missing, "Unmapped shapes: " + ", ".join(missing))
+        for shape, entry in routes.items():
+            amount = number(entry.get("rest", 0)) + number(values.get(shape, 0)) * number(entry.get("scale", 1))
+            row = controls.setdefault((entry["control"], key["frame"]), {})
+            row[(entry.get("channel"), entry.get("axis"))] = amount
+    result = []
+    for (control, f), row in controls.items():
+        if (None, None) in row:
+            require(len(row) == 1, "Mix of scalar and axis mappings on " + control)
+            result.append(dict(control=control, frame=f, value=row[(None, None)]))
+            continue
+        for (channel, axis), amount in row.items():
+            result.append(dict(control=control, frame=f, component=dict(channel=channel, axis="XYZ".index(axis)), value=amount))
+    return result
+
+
 def rig_keys(ls, item, op, world):
     library = u.ControlRigSequencerLibrary
     blueprint = load(op["rig"], u.ControlRigBlueprint)
@@ -811,7 +938,11 @@ def rig_keys(ls, item, op, world):
             pose = pose_at(clip, frame(index, 0, info["last_frame"]))
             bones = {str(b) for b in pose.get_bone_names()}
             for pair in key["match"]:
-                require(pair["bone"] in bones, "Unknown rig bone " + pair["bone"])
+                require("pole" in pair or pair["bone"] in bones, "Unknown rig bone " + str(pair.get("bone")))
+                if "pole" in pair:
+                    matches_pose.append(dict(control=pair["control"], frame=f, space="component",
+                                             value=dict(translation=pole_position(pose, pair, bones))))
+                    continue
                 target = component(pose, pair["bone"])
                 if "offset" in pair:
                     target = compose(target, trajectory(pair["offset"], f)(f))
@@ -821,6 +952,16 @@ def rig_keys(ls, item, op, world):
             require(kind in ("EULER_TRANSFORM", "TRANSFORM", "TRANSFORM_NO_SCALE"), "Expected a transform control")
             v = rig_space_value(ls, item, name, f, key["space"], v)
         fields = {}
+        if "component" in key:
+            part, axis = key["component"]["channel"], key["component"]["axis"]
+            whole = kind in ("EULER_TRANSFORM", "TRANSFORM", "TRANSFORM_NO_SCALE")
+            require(whole == bool(part) and kind not in ("BOOL", "FLOAT", "SCALE_FLOAT", "INTEGER"), "Mapping does not fit control " + name)
+            label = name + ("." + ("Location" if part == "translation" else part.title()) if part else "") + "." + "XYZ"[axis]
+            matches = channels.get(label, [])
+            known = sorted(c for c in channels if c == name or c.startswith(name + "."))
+            require(len(matches) == 1, f"Control has no single channel {label}. Available: {', '.join(known)}")
+            matches[0].add_key(u.FrameNumber(f), number(v))
+            continue
         if kind in ("POSITION", "SCALE", "ROTATOR", "VECTOR2D"):
             fields[""] = vector(v, 2 if kind == "VECTOR2D" else 3)
         elif kind in ("EULER_TRANSFORM", "TRANSFORM", "TRANSFORM_NO_SCALE"):
@@ -851,7 +992,7 @@ def sequence_edit(ls, op, world):
     kind = op["op"]
     name = op["binding"]
     start, end = ls.get_playback_start(), ls.get_playback_end()
-    if kind in ("camera", "character", "bind_actor"):
+    if kind in ("camera", "character", "prop", "bind_actor"):
         require(name and not any(b.get_name() == name for b in ls.get_bindings()), "Duplicate binding")
         if kind == "bind_actor":
             require("-UAssetMotionWorker=" in u.SystemLibrary.get_command_line(), "Supply the saved level for bind_actor")
@@ -860,10 +1001,14 @@ def sequence_edit(ls, op, world):
             require(len(actors) == 1, "Expected one actor in the specified saved level")
             item = ls.add_possessable(actors[0])
         else:
-            item = ls.add_spawnable_from_class(u.CineCameraActor if kind == "camera" else u.SkeletalMeshActor)
+            item = ls.add_spawnable_from_class({"camera": u.CineCameraActor, "prop": u.StaticMeshActor}.get(kind, u.SkeletalMeshActor))
             template = item.get_object_template()
             if kind == "character":
                 template.skeletal_mesh_component.set_skeletal_mesh_asset(load(op["mesh"], u.SkeletalMesh))
+            elif kind == "prop":
+                part = template.static_mesh_component
+                part.set_editor_property("mobility", u.ComponentMobility.MOVABLE)
+                part.set_editor_property("static_mesh", load(op["mesh"], u.StaticMesh))
             elif "focal_length" in op:
                 template.get_editor_property("camera_component").set_editor_property("current_focal_length", number(op["focal_length"]))
         item.set_name(name)
@@ -909,6 +1054,9 @@ def sequence_edit(ls, op, world):
         return
     if kind == "control_keys":
         rig_keys(ls, item, op, world)
+        return
+    if kind == "face_keys":
+        rig_keys(ls, item, dict(op, keys=face_controls(op)), world)
         return
     if kind == "lens":
         camera = item.get_object_template()
@@ -975,9 +1123,21 @@ def preview_scene(ls, req, directory):
         keys = {str(k.name): k for k in hierarchy.get_controls()}
         require(names and set(names) <= set(keys), "Unknown or empty rig control selection")
         rigs.append((binding_name, rig, hierarchy, [keys[n] for n in names]))
-    result.update(samples=[], images=[], mode="diagnostic", unavailable=["materials", "lighting", "collision", "video"])
+    options = req.get("render")
+    require(options is None or isinstance(options, dict), "render must be an object")
+    requested = frames(req, ls.get_playback_end()-1)
+    view = req.get("view")
+    if options is None:
+        missing = ["materials", "lighting", "collision", "video"]
+    else:
+        missing = [name for name in ("collision", "video") if not options.get(name)]
+        if options.get("video"):
+            steps = {b - a for a, b in zip(requested, requested[1:])}
+            require(len(steps) == 1 and min(steps) > 0, "Video requires two or more evenly spaced ascending frames")
+        render_scene(directory, op="open", options=options, lights=not req.get("level"), empty=not req.get("level"))
+    result.update(samples=[], images=[], mode="diagnostic" if options is None else "rendered", unavailable=missing)
     poses = []
-    for f in frames(req, ls.get_playback_end()-1):
+    for f in requested:
         evaluate_scene_frame(f)
         # A second call at the same time forces evaluation before reading bound components.
         evaluate_scene_frame(f)
@@ -1025,12 +1185,32 @@ def preview_scene(ls, req, directory):
                 rows[row["name"]] = row
         camera = req.get("camera", result["active_camera"].get(f))
         result["samples"].append(dict(frame=f, camera=camera, actors=actors))
-        if req.get("capture"):
+        if options is not None or view and req.get("capture"):
+            shot = camera_view(view) if view else None
+            if shot is None:
+                require(camera in actors and "fov" in actors[camera], "Camera binding not evaluated at frame " + str(f))
+                shot = actors[camera]
+        if options is not None:
+            place = shot["transform"]
+            rotation = u.Quat(*place["rotation"]).rotator()
+            name = f"render_{f:06d}.png"
+            result["failed_materials"] = render_scene(directory, op="frame", file=name, fov=shot["fov"], location=place["translation"],
+                         rotation=[rotation.pitch, rotation.yaw, rotation.roll])["failed_materials"]
+            result["images"].append(str(directory / name))
+        elif view and req.get("capture"):
+            poses.append(project_scene(shot, lines))
+            path = directory / f"scene_{f:06d}.png"
+            save_rgb(path, poses[-1], 640, 360)
+            result["images"].append(str(path))
+        elif req.get("capture"):
             require(camera in actors and "fov" in actors[camera], "Camera binding not evaluated at frame " + str(f))
             poses.append(project_scene(actors[camera], lines))
             path = directory / f"scene_{f:06d}.png"
             save_rgb(path, poses[-1], 640, 360)
             result["images"].append(str(path))
+    if options is not None and options.get("video"):
+        render_scene(directory, op="video", file="sequence.avi", fps=result["fps"] / (requested[1] - requested[0]))
+        result["video"] = str(directory / "sequence.avi")
     if len(poses) > 1:
         width = min(4, len(poses))
         sheet = bytearray(width*640*360*3*math.ceil(len(poses)/width))
@@ -1042,6 +1222,29 @@ def preview_scene(ls, req, directory):
         save_rgb(path, sheet, width*640, math.ceil(len(poses)/width)*360)
         result["images"].append(str(path))
     return result
+
+
+def render_scene(directory, **command):
+    reply = directory / "render_result.json"
+    reply.unlink(missing_ok=True)
+    (directory / "render.json").write_text(json.dumps(command), encoding="utf-8")
+    u.SystemLibrary.execute_console_command(None, "UAssetAgent.RenderScene")
+    require(reply.exists(), "Scene rendering is unavailable")
+    result = json.loads(reply.read_text(encoding="utf-8"))
+    require(result["ok"], result.get("error"))
+    return result
+
+
+def camera_view(view):
+    require(isinstance(view, dict), "view must be an object")
+    location = vector(view.get("location", [0, -350, 120]))
+    target = vector(view.get("look_at", [0, 0, 90]))
+    require(math.dist(location, target) > .1, "view location and look_at must differ")
+    fov = view.get("fov", 60)
+    number(fov)
+    require(5 <= fov <= 170, "view fov must be 5 to 170 degrees")
+    rotation = u.MathLibrary.find_look_at_rotation(u.Vector(*location), u.Vector(*target)).quaternion()
+    return dict(fov=fov, transform=dict(IDENTITY, translation=location, rotation=[rotation.x, rotation.y, rotation.z, rotation.w]))
 
 
 def project_scene(camera, lines):

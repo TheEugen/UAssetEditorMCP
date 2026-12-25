@@ -1,11 +1,12 @@
 static UK2Node* NewGraphNode(UBlueprint* BP, UEdGraph* Graph, const FString& Kind, const FJson& Op)
 {
-    if (Kind == TEXT("state_machine") || Kind == TEXT("sequence_player") || Kind == TEXT("blend_space_player") || Kind == TEXT("slot") ||
+    if (Kind == TEXT("linked_layer") || Kind == TEXT("state_machine") || Kind == TEXT("sequence_player") || Kind == TEXT("blend_space_player") || Kind == TEXT("slot") ||
         Kind == TEXT("two_way_blend") || Kind == TEXT("save_cached_pose") || Kind == TEXT("use_cached_pose"))
     {
         UAnimBlueprint* Anim = Cast<UAnimBlueprint>(BP);
         Require(Anim && Graph->GetSchema()->IsA<UAnimationGraphSchema>(), TEXT("Expected an animation pose graph"));
         if (Kind == TEXT("state_machine")) { return NewObject<UAnimGraphNode_StateMachine>(Graph); }
+        if (Kind == TEXT("linked_layer")) { return NewLinkedLayer(Anim, Graph, Op); }
         if (Kind == TEXT("two_way_blend")) { return NewObject<UAnimGraphNode_TwoWayBlend>(Graph); }
         if (Kind == TEXT("slot"))
         {

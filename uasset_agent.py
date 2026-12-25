@@ -17,8 +17,8 @@ import sys
 import time
 import uuid
 
-VERSION = "2.5.0"
-PROTOCOL_VERSION = 38
+VERSION = "2.6.0"
+PROTOCOL_VERSION = 39
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
 MOTION_READ = {"animation_ik_inspect", "animation_pie", "sequence_preview", "animation_find_clips", "animation_inspect_skeleton", "animation_inspect_controls", "animation_preview",
@@ -85,6 +85,8 @@ def validate_import(request):
             a, b = request.get("start_frame"), request.get("end_frame")
             if type(a) is not int or type(b) is not int or not 0 <= a < b <= a + 36000:
                 raise AgentError("Supply start_frame and end_frame spanning 1 to 36000 frames")
+        if "take" in request and (not isinstance(request["take"], str) or not request["take"]):
+            raise AgentError("take must name an animation take in the FBX")
         if not is_project_package_path(request.get("skeleton")) or not is_project_package_path(request.get("asset")):
             raise AgentError("Animation import requires a project skeleton and destination asset")
         if multiple or {"combine_meshes", "materials", "options", "create_physics_asset", "lods", "lod_screen_sizes"} & request.keys():
@@ -226,6 +228,8 @@ def validate_request(request):
         raise AgentError("Motion queries require an asset path")
     if action == "animation_pie" and request.get("disposable") is not True:
         raise AgentError("PIE playback needs a disposable project and disposable:true")
+    if action == "animation_pie" and "map" in request and not is_project_package_path(request["map"]):
+        raise AgentError("map must be a project package path")
     if action in {"sequence_apply", "animation_set_bone_keys", "animation_ik_apply"} and "expected_revision" not in request:
         raise AgentError("Inspect first for expected_revision")
     if action in IMPORT_ACTIONS:
@@ -328,7 +332,7 @@ def validate_request(request):
             raise AgentError(field + " must be a boolean")
     if action == "create":
         kind = request.get("kind", "normal")
-        if not isinstance(kind, str) or kind not in {"normal", "animation", "widget", "function_library", "interface", "macro_library"}:
+        if not isinstance(kind, str) or kind not in {"normal", "animation", "widget", "function_library", "interface", "animation_layer_interface", "macro_library"}:
             raise AgentError("Unknown Blueprint kind")
         if kind == "function_library":
             if request.get("parent_class", "/Script/Engine.BlueprintFunctionLibrary") != "/Script/Engine.BlueprintFunctionLibrary":
@@ -727,8 +731,10 @@ class Client:
                             "-NoCompile", "-NoCompileEditor", "-NoLiveCoding", "-NoHotReloadFromIDE",
                             "-NoEditorAnalytics", "-NoAssetRegistryCache"]
             if action == "animation_pie":
-                command.insert(2, "/Engine/Maps/Entry")
+                command.insert(2, request.get("map", "/Engine/Maps/Entry"))
                 command.extend(["-UAssetAgentPlayback", "-NoAutoSave", "-NoSound", "-NoSteam"])
+            if (action == "animation_pie" and "capture" in request) or (action == "sequence_preview" and "render" in request):
+                command.remove("-NullRHI")
         try:
             with (run_dir / "process.log").open("wb") as output:
                 if action == "animation_draft_worker":
@@ -827,8 +833,8 @@ def tool_definitions():
     mesh_options.update(uniform_scale={"type": "number", "minimum": 1.17549436e-38, "maximum": 3.40282346e38, "default": 1},
                         normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
     specs = [
-        ("blueprint_import_animation", "Import animation from a single-take FBX on an existing project skeleton, without importing a mesh.",
-         dict(import_fields, asset=asset, skeleton=asset, start_frame={"type": "integer"}, end_frame={"type": "integer"},
+        ("blueprint_import_animation", "Import one FBX animation take on an existing project skeleton, without importing a mesh. The response lists takes.",
+         dict(import_fields, asset=asset, skeleton=asset, take={"type": "string"}, start_frame={"type": "integer"}, end_frame={"type": "integer"},
               sample_rate={"type": "integer", "minimum": 0, "maximum": 240}), ["source", "asset", "skeleton"]),
         ("blueprint_import_skeletal_mesh", "Import one skinned FBX to a mesh package. Reuse a compatible skeleton or generate one, optionally create physics bodies. Preview before saving.",
          {**import_fields, "asset": asset, "skeleton": asset,
@@ -938,9 +944,9 @@ def tool_definitions():
         ("blueprint_apply", "Edit and compile a Blueprint, including Gameplay Ability and Editor Utility subclasses. In an AnimGraph use add_node with kind retarget_pose_from_mesh and a retargeter package, then connect Pose to Output Pose (Result). Control Rig uses the rig operations described by blueprint_protocol. Supports reparenting, inherited variable retargeting, animation properties and bindings, widget trees and delegates, and static library functions with caller checks. Use retarget_call to change an existing call node while preserving compatible wiring, change_variable_type for local members, replace_component_class for authored components, and create_subobject, clone_subobject or set_subobject_property for owned class-default subobjects. Edit Lyra item defaults and inventory fragments with set_fragment_property. Edit experience defaults and inline actions, including move_subobject and remove_subobject. Read blueprint_protocol for operation shapes and limits. Use expected_revision; dry_run compiles without saving. Enable LiveEditor on Win64 or close the project editor.",
          {"asset": asset, "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "dry_run": {"type": "boolean"}}, ["asset", "operations", "expected_revision"]),
-        ("blueprint_create", "Create a normal, animation, widget, interface, macro library or function library Blueprint with operations, compile and save. Function libraries default to the BlueprintFunctionLibrary parent. Animation requires skeleton or template:true and an AnimInstance parent; widget requires a UserWidget parent. Never overwrites assets.",
+        ("blueprint_create", "Create a normal, animation, widget, interface, animation layer interface, macro library or function library Blueprint with operations, compile and save. Function libraries default to the BlueprintFunctionLibrary parent. Animation requires skeleton or template:true and an AnimInstance parent; widget requires a UserWidget parent. Never overwrites assets.",
          {"asset": asset, "parent_class": {"type": "string"}, "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
-          "kind": {"type": "string", "enum": ["normal", "animation", "widget", "function_library", "interface", "macro_library"], "default": "normal"},
+          "kind": {"type": "string", "enum": ["normal", "animation", "widget", "function_library", "interface", "animation_layer_interface", "macro_library"], "default": "normal"},
           "skeleton": {"type": "string"}, "template": {"type": "boolean", "default": False},
           "dry_run": {"type": "boolean"}}, ["asset", "operations"]),
         ("blueprint_protocol", "Read the complete operation format, node types, pin references and examples before constructing an edit batch.", {}, [])]
@@ -958,12 +964,15 @@ def tool_definitions():
          dict(write, kind={"enum": ["rig", "retargeter"]}, operations=objects), ["asset", "kind", "operations"]),
         ("animation_ik_apply", "Edit IK Rig chains and goals or Retargeter mappings and poses.",
          dict(update, operations=objects), ["asset", "expected_revision", "operations"]),
-        ("animation_pie", "Run fixed-step PIE playback in a disposable Win64 project with its editor closed. Sample the actor, notifies, and optional simulated sphere.",
+        ("animation_pie", "Run fixed-step PIE playback in a disposable Win64 project with its editor closed. Sample the actor, notifies, bones, props with real collision, body contacts and Motion Warping error. Optionally render frames.",
          dict(asset=asset, mesh=asset, disposable={"const": True}, steps=integer, fps=integer,
-              machine={"type": "string"}, prop={"type": "object"}), ["asset", "mesh", "disposable"]),
+              machine={"type": "string"}, prop={"type": "object"}, props=objects, bones=names,
+              origin={"type": "object"}, character={"type": "object"}, physics_body={"type": "boolean"},
+              warp_targets=objects, montage=asset, link_layers=names, variables=objects, map=asset,
+              capture={"type": "object"}, inline={"type": "boolean"}), ["asset", "mesh", "disposable"]),
         ("sequence_preview", "Evaluate a sequence in an isolated editor at display frames. Optionally preview unsaved operations. Returns transforms, poses and active camera.",
          dict(asset=asset, frames=frames, operations=objects, bones=names, level=asset, capture={"type": "boolean"},
-              inline={"type": "boolean"}, camera={"type": "string"},
+              inline={"type": "boolean"}, camera={"type": "string"}, view={"type": "object"}, render={"type": "object"},
               controls={"type": "object", "additionalProperties": names}), ["asset", "frames"]),
         ("animation_draft", "Open one isolated saved clip with asset and expected_revision. Send draft_id and draft_revision for later operations. Commit previews unless dry_run is false.",
          dict(update, op={"enum": ["open", "edit", "preview", "validate", "capture", "undo", "commit", "discard"]},
@@ -1053,16 +1062,22 @@ def dispatch_rpc(message, client):
             else:
                 response = client.execute(dict(args, action=name.removeprefix("blueprint_")))
                 result = {"content": [{"type": "text", "text": json.dumps(response, ensure_ascii=False)}], "isError": not response["ok"]}
-                capture = name in ("animation_capture_frames", "sequence_preview") or (name == "animation_draft" and args.get("op") == "capture")
+                capture = name in ("animation_capture_frames", "sequence_preview", "animation_pie") or (name == "animation_draft" and args.get("op") == "capture")
                 if capture and args.get("inline") is True and response["ok"]:
                     directory = Path(response["logs"]).resolve()
                     budget = 12 * 1024 * 1024
-                    for filename in response["result"]["images"]:
+                    media = response["result"] if isinstance(response.get("result"), dict) else response
+                    for filename in media.get("images", []) + ([media["video"]] if "video" in media else []):
                         path = Path(filename).resolve()
-                        if path.parent != directory or path.suffix.lower() != ".png" or path.stat().st_size > budget:
+                        if path.parent != directory or path.suffix.lower() not in {".png", ".avi"} or path.stat().st_size > budget:
                             raise AgentError("Invalid capture or inline limit exceeded. Request fewer frames.")
                         data = path.read_bytes()
                         budget -= len(data)
+                        if path.suffix.lower() == ".avi" and data.startswith(b"RIFF"):
+                            result["content"].append(dict(type="resource", resource=dict(
+                                uri="uasset-agent://" + directory.name + "/" + path.name, mimeType="video/x-msvideo",
+                                blob=base64.b64encode(data).decode("ascii"))))
+                            continue
                         if not data.startswith(b"\x89PNG\r\n\x1a\n"):
                             raise AgentError("Expected PNG capture")
                         result["content"].append(dict(type="image", mimeType="image/png",

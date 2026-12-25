@@ -189,6 +189,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             CompileNiagara = true;
         }
         else if (Kind == TEXT("set_material_slot")) { SetMaterialSlot(Asset, Op); }
+        else if (Kind == TEXT("set_socket") || Kind == TEXT("remove_socket")) { EditMeshSocket(Asset, Op); }
         else if (Kind == TEXT("regenerate_lods"))
         {
             Require(!Create, TEXT("regenerate_lods requires an existing mesh"));

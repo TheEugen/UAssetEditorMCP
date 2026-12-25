@@ -87,6 +87,51 @@ class MotionTests(unittest.TestCase):
             with self.assertRaises(AgentError):
                 validate_request(dict(action=action, asset="/Game/Test"))
 
+    def test_pole_keeps_bend_plane(self):
+        joints = dict(a=[0, 0, 100], b=[0, 20, 50], c=[0, 0, 0])
+        with patch.object(m, "component", side_effect=lambda pose, n: dict(m.IDENTITY, translation=joints[n])):
+            pair = dict(control="pole", pole=["a", "b", "c"], distance=30)
+            for value, expected in zip(m.pole_position(None, pair, set(joints)), [0, 50, 50]):
+                self.assertAlmostEqual(value, expected)
+            joints["b"] = [0, 0, 50]
+            with self.assertRaisesRegex(ValueError, "straight"):
+                m.pole_position(None, pair, set(joints))
+            self.assertAlmostEqual(m.pole_position(None, dict(pair, axis=[1, 0, 0]), set(joints))[0], 30)
+
+    def test_face_controls_reset_and_reject(self):
+        op = dict(mapping=dict(AH="jaw", OO=dict(control="mouth", axis="Y", scale=.5)),
+                  keys=[dict(frame=0, values=dict(AH=1)), dict(frame=3, values=dict(OO=1))])
+        rows = {(r["control"], r["frame"]): r["value"] for r in m.face_controls(op)}
+        self.assertEqual(rows, {("jaw", 0): 1, ("mouth", 0): 0, ("jaw", 3): 0, ("mouth", 3): .5})
+        with self.assertRaisesRegex(ValueError, "Unmapped shapes: EE"):
+            m.face_controls(dict(op, keys=[dict(frame=0, values=dict(EE=1))]))
+        with self.assertRaisesRegex(ValueError, "same control"):
+            m.face_controls(dict(op, mapping=dict(AH="jaw", OO="jaw")))
+
+    def test_playback_map_and_take_validation(self):
+        play = dict(action="animation_pie", asset="/Game/A", mesh="/Game/M", disposable=True)
+        validate_request(dict(play, map="/Game/Maps/L_Test"))
+        for bad in ("/Game/L -ExecCmds=quit", "-log", 3):
+            with self.assertRaises(AgentError):
+                validate_request(dict(play, map=bad))
+        take = dict(action="import_animation", source="F:/in/a.fbx", asset="/Game/A", skeleton="/Game/S")
+        validate_request(dict(take, take="Rig|Nod"))
+        with self.assertRaises(AgentError):
+            validate_request(dict(take, take=""))
+
+    def test_inline_playback_returns_image_and_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image, video = Path(tmp) / "pie_000000.png", Path(tmp) / "pie.avi"
+            image.write_bytes(b"\x89PNG\r\n\x1a\n")
+            video.write_bytes(b"RIFF0000AVI ")
+            client = Mock()
+            client.execute.return_value = dict(ok=True, logs=tmp, images=[str(image)], video=str(video))
+            req = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="animation_pie", arguments=dict(
+                asset="/Game/A", mesh="/Game/M", disposable=True, capture={}, inline=True)))
+            content = dispatch_rpc(req, client)["result"]["content"]
+            self.assertEqual([c["type"] for c in content], ["text", "image", "resource"])
+            self.assertEqual(content[2]["resource"]["mimeType"], "video/x-msvideo")
+
     def test_inline_capture_stays_in_run_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "run"

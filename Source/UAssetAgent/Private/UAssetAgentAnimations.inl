@@ -154,15 +154,26 @@ static void EditNotify(UAnimSequenceBase* Clip, const FJson& Op, const FString& 
             EditAssetProperty(Payload, Edit, false);
         }
     }
-    if (Op->HasField(TEXT("warp_target")))
+    if (Op->HasField(TEXT("warp_target")) || Op->HasField(TEXT("warp_properties")))
     {
         UObject* Payload = NotifyPayload(*Event);
         Require(Payload && Payload->GetClass()->GetPathName() == TEXT("/Script/MotionWarping.AnimNotifyState_MotionWarping"),
-            TEXT("warp_target requires a Motion Warping notify state"));
+            TEXT("Warp fields require a Motion Warping notify state"));
         auto* Field = FindFProperty<FObjectProperty>(Payload->GetClass(), TEXT("RootMotionModifier"));
         UObject* Modifier = Field ? Field->GetObjectPropertyValue_InContainer(Payload) : nullptr;
         Require(Modifier && Modifier->GetOuter() == Payload, TEXT("Missing owned motion modifier"));
-        SetNestedDefault(Modifier, TEXT("WarpTargetName"), String(Op, TEXT("warp_target")));
+        if (Op->HasField(TEXT("warp_target"))) { SetNestedDefault(Modifier, TEXT("WarpTargetName"), String(Op, TEXT("warp_target"))); }
+        if (Op->HasField(TEXT("warp_properties")))
+        {
+            for (const auto& Pair : Object(Op, TEXT("warp_properties"))->Values)
+            {
+                FJson Edit = MakeShared<FJsonObject>();
+                Edit->SetStringField(TEXT("op"), TEXT("set_property"));
+                Edit->SetStringField(TEXT("property"), Pair.Key);
+                Edit->SetField(TEXT("value"), Pair.Value);
+                EditAssetProperty(Modifier, Edit, false);
+            }
+        }
     }
     Clip->SortNotifies();
     Clip->RefreshCacheData();

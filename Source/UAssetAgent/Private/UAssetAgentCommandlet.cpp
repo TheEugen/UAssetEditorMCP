@@ -9,6 +9,10 @@
 #include "IMeshReductionInterfaces.h"
 #include "IMeshReductionManagerModule.h"
 #include "ImageUtils.h"
+#include "EngineUtils.h"
+#include "Engine/StaticMeshSocket.h"
+#include "MaterialShared.h"
+#include "HAL/IConsoleManager.h"
 #include "IUAssetAgentRig.h"
 #include "Kismet2/EnumEditorUtils.h"
 #include "Kismet2/StructureEditorUtils.h"
@@ -142,6 +146,11 @@
 #include "AnimGraphNode_Slot.h"
 #include "AnimGraphNode_TwoWayBlend.h"
 #include "AnimGraphNode_LayeredBoneBlend.h"
+#include "AnimGraphNode_LinkedAnimLayer.h"
+#include "AnimGraphNode_LinkedInputPose.h"
+#include "AnimGraphNode_Root.h"
+#include "Animation/AnimLayerInterface.h"
+#include "AnimationGraph.h"
 #include "AnimationGraphSchema.h"
 #include "WidgetBlueprint.h"
 #include "Blueprint/UserWidget.h"
@@ -176,6 +185,22 @@
 #include "Settings/LevelEditorPlaySettings.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SphereComponent.h"
+#include "Components/BrushComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/ModelComponent.h"
+#include "Engine/Brush.h"
+#include "Engine/Level.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/SceneCapture2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "ShaderCompiler.h"
+#include "TextureResource.h"
+#include "UObject/StructOnScope.h"
 #include "Animation/MorphTarget.h"
 #include "PackageTools.h"
 #include "Containers/Ticker.h"
@@ -568,6 +593,8 @@ static FJson DescribeNode(UEdGraphNode* Node)
     if (UAnimGraphNode_Base* Anim = Cast<UAnimGraphNode_Base>(Node)) { DescribeAnimNode(Anim, J); }
     if (auto* Machine = Cast<UAnimGraphNode_StateMachine>(Node))
     { J->SetStringField(TEXT("bound_graph"), GetPathNameSafe(Machine->EditorStateMachineGraph.Get())); }
+    if (auto* Layer = Cast<UAnimGraphNode_LinkedAnimLayer>(Node))
+    { J->SetStringField(TEXT("layer_interface"), GetPathNameSafe(Layer->Node.Interface.Get())); }
     if (auto* State = Cast<UAnimStateNodeBase>(Node))
     { J->SetStringField(TEXT("bound_graph"), GetPathNameSafe(State->GetBoundGraph())); }
     if (auto* Transition = Cast<UAnimStateTransitionNode>(Node))
@@ -914,6 +941,7 @@ static bool Compile(UBlueprint* BP, const FJson& Response, EBlueprintCompileOpti
 #include "UAssetAgentMemberTypes.inl"
 static TArray<UBlueprint*> ReferencingBlueprints(const UBlueprint* Blueprint, const FJson& Response, bool IncludeChildReferencers = false);
 #include "UAssetAgentDeclarations.inl"
+#include "UAssetAgentAnimationLayers.inl"
 #include "UAssetAgentGraphAuthoring.inl"
 #include "UAssetAgentCallEdit.inl"
 #include "UAssetAgentAsyncGraph.inl"
@@ -1193,7 +1221,23 @@ public:
         if (Kind == TEXT("edit_function") && BP->BlueprintType == BPTYPE_FunctionLibrary)
         { EditLibraryFunction(Op); return; }
         if (BP->BlueprintType == BPTYPE_Interface)
-        { Require(Kind == TEXT("add_function"), TEXT("Interface assets accept function declarations")); }
+        {
+            const TCHAR* Declaration = BP->IsA<UAnimBlueprint>() ? TEXT("add_layer") : TEXT("add_function");
+            Require(Kind == Declaration, FString(TEXT("This interface accepts only ")) + Declaration);
+        }
+        if (Kind == TEXT("add_layer"))
+        {
+            TArray<UAnimGraphNode_LinkedInputPose*> Inputs;
+            UAnimGraphNode_Root* Root = AddAnimationLayer(BP, Op, Inputs);
+            if (Op->HasField(TEXT("result_id"))) { Remember(String(Op, TEXT("result_id")), Root); }
+            const auto Poses = Array(Op, TEXT("poses"));
+            for (int32 I = 0; I < Inputs.Num(); ++I)
+            {
+                const FJson Pose = AsObject(Poses[I]);
+                if (Pose->HasField(TEXT("id"))) { Remember(String(Pose, TEXT("id")), Inputs[I]); }
+            }
+            return;
+        }
         if (BP->BlueprintType == BPTYPE_MacroLibrary)
         {
             Require(Kind == TEXT("add_macro") || Kind == TEXT("add_node") || Kind == TEXT("connect") || Kind == TEXT("disconnect") ||
@@ -1607,6 +1651,7 @@ public:
                 N->CreateNewGuid();
                 N->PostPlacedNewNode();
                 N->AllocateDefaultPins();
+                if (Type == TEXT("linked_layer")) { ShowLayerPins(N); }
                 if (Type == TEXT("state_machine") && Op->HasField(TEXT("name")))
                 {
                     const FString Name = String(Op, TEXT("name"));
@@ -1838,7 +1883,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 #include "UAssetAgentCapture.inl"
 #include "UAssetAgentMotion.inl"
 
-static constexpr int32 ProtocolVersion = 38;
+static constexpr int32 ProtocolVersion = 39;
 
 static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString(), const FString& Directory = FString())
 {
@@ -1995,15 +2040,16 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         Require(!FPackageName::DoesPackageExist(Package), TEXT("Asset already exists"));
         const FString Kind = String(Request, TEXT("kind"), TEXT("normal"), false);
         const bool Library = Kind == TEXT("function_library");
-        const bool Interface = Kind == TEXT("interface");
+        const bool Layers = Kind == TEXT("animation_layer_interface");
+        const bool Interface = Layers || Kind == TEXT("interface");
         const bool Macro = Kind == TEXT("macro_library");
         Require(Kind == TEXT("normal") || Kind == TEXT("animation") || Kind == TEXT("widget") || Library || Interface || Macro,
-            TEXT("Expected normal, animation, widget, function_library, interface or macro_library"));
+            TEXT("Expected normal, animation, widget, function_library, interface, animation_layer_interface or macro_library"));
         Require(!(Library || Interface || Macro) || (!Request->HasField(TEXT("skeleton")) && !Request->HasField(TEXT("template"))),
             TEXT("skeleton and template are animation creation options"));
         UClass* DefaultParentClass = AActor::StaticClass();
         EBlueprintType BlueprintType = BPTYPE_Normal;
-        if (Interface) { DefaultParentClass = UInterface::StaticClass(); BlueprintType = BPTYPE_Interface; }
+        if (Interface) { DefaultParentClass = Layers ? UAnimLayerInterface::StaticClass() : UInterface::StaticClass(); BlueprintType = BPTYPE_Interface; }
         if (Library) { DefaultParentClass = UBlueprintFunctionLibrary::StaticClass(); BlueprintType = BPTYPE_FunctionLibrary; }
         if (Macro) { BlueprintType = BPTYPE_MacroLibrary; }
         const FString DefaultParent = DefaultParentClass->GetPathName();
@@ -2019,6 +2065,11 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
             FModuleManager::LoadModuleChecked<IModuleInterface>(TEXT("AnimGraph"));
             AssetClass = UAnimBlueprint::StaticClass(); GeneratedClass = UAnimBlueprintGeneratedClass::StaticClass();
         }
+        if (Layers)
+        {
+            FModuleManager::LoadModuleChecked<IModuleInterface>(TEXT("AnimGraph"));
+            AssetClass = UAnimBlueprint::StaticClass();
+        }
         if (Kind == TEXT("widget"))
         {
             FModuleManager::LoadModuleChecked<IModuleInterface>(TEXT("UMGEditor"));
@@ -2033,7 +2084,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
                 Anim->TargetSkeleton = LoadObject<USkeleton>(nullptr, *String(Request, TEXT("skeleton")));
                 Require(Anim->TargetSkeleton != nullptr, TEXT("Skeleton could not be loaded"));
             }
-            Require(Anim->bIsTemplate || Anim->TargetSkeleton, TEXT("Animation creation requires a skeleton or template:true"));
+            Require(Layers || Anim->bIsTemplate || Anim->TargetSkeleton, TEXT("Animation creation requires a skeleton or template:true"));
         }
         if (UWidgetBlueprint* Widget = Cast<UWidgetBlueprint>(BP))
         { if (!Widget->WidgetTree) { Widget->WidgetTree = NewObject<UWidgetTree>(Widget, TEXT("WidgetTree"), RF_Transactional); } }
@@ -2058,7 +2109,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
     const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");
     const bool DefaultsOnly = ItemDefinition || KindOfBlueprint == TEXT("experience");
     const bool ConstClass = KindOfBlueprint == TEXT("const");
-    Require(ConstClass || DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((IsStandardClassBlueprint(BP) || BP->GetClass() == UAnimBlueprint::StaticClass() ||
+    Require(ConstClass || KindOfBlueprint == TEXT("animation_layer_interface") || DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((IsStandardClassBlueprint(BP) || BP->GetClass() == UAnimBlueprint::StaticClass() ||
         IsSupportedWidgetBlueprint(BP)) && BP->BlueprintType == BPTYPE_Normal),
         TEXT("Unsupported Blueprint subclass or type: ") + StaticEnum<EBlueprintType>()->GetNameStringByValue(BP->BlueprintType) +
         TEXT(", asset class ") + BP->GetClass()->GetPathName() + TEXT(", parent class ") + GetPathNameSafe(BP->ParentClass));
@@ -2232,6 +2283,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
     Response->SetBoolField(TEXT("saved"), true);
     Response->SetStringField(TEXT("revision"), Revision(Filename));
 }
+#include "UAssetAgentRender.inl"
 #include "UAssetAgentPlayback.inl"
 #include "UAssetAgentLive.inl"
 } // namespace UAssetAgent

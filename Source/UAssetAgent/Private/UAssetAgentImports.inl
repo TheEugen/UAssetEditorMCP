@@ -180,6 +180,44 @@ static int32 ResolveMaterialSlot(const TArray<T>& Slots, const FJson& Op)
     return Index;
 }
 
+static void EditMeshSocket(UObject* Asset, const FJson& Op)
+{
+    auto* Mesh = Cast<UStaticMesh>(Asset);
+    Require(Mesh != nullptr, TEXT("Socket operations require a static mesh"));
+    const FString Name = String(Op, TEXT("name"));
+    ValidName(Name);
+    UStaticMeshSocket* Socket = Mesh->FindSocket(FName(*Name));
+    Mesh->Modify();
+    if (String(Op, TEXT("op")) == TEXT("remove_socket"))
+    {
+        Require(Socket != nullptr, TEXT("Unknown socket: ") + Name);
+        Mesh->RemoveSocket(Socket);
+        return;
+    }
+    if (!Socket)
+    {
+        Socket = NewObject<UStaticMeshSocket>(Mesh);
+        Socket->SocketName = FName(*Name);
+        Mesh->AddSocket(Socket);
+    }
+    auto Read = [&](const TCHAR* Field, const FVector& Default)
+    {
+        if (!Op->HasField(Field)) { return Default; }
+        const auto Values = Array(Op, Field, true);
+        double V[3];
+        Require(Values.Num() == 3 && Values[0]->TryGetNumber(V[0]) && Values[1]->TryGetNumber(V[1]) && Values[2]->TryGetNumber(V[2]),
+            FString(TEXT("Expected three numbers: ")) + Field);
+        const FVector Result(V[0], V[1], V[2]);
+        Require(!Result.ContainsNaN() && Result.GetAbsMax() <= 1e7, FString(TEXT("Invalid vector: ")) + Field);
+        return Result;
+    };
+    const FRotator Old = Socket->RelativeRotation;
+    const FVector Rotation = Read(TEXT("rotation"), FVector(Old.Pitch, Old.Yaw, Old.Roll));
+    Socket->RelativeLocation = Read(TEXT("location"), Socket->RelativeLocation);
+    Socket->RelativeRotation = FRotator(Rotation.X, Rotation.Y, Rotation.Z);
+    Socket->RelativeScale = Read(TEXT("scale"), Socket->RelativeScale);
+}
+
 static void SetMaterialSlot(UObject* Asset, const FJson& Op)
 {
     if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset))
@@ -297,6 +335,42 @@ static TMap<FName, FImportLodGroup> ReadLodGroups(const FString& Copy)
         Groups.Add(Base, FImportLodGroup{GroupName, Count});
     }
     return Groups;
+}
+
+static TArray<FString> ReadTakes(const FString& Copy)
+{
+    FbxManager* Manager = FbxManager::Create();
+    Require(Manager != nullptr, TEXT("Cannot initialize FBX reader"));
+    ON_SCOPE_EXIT { Manager->Destroy(); };
+    FbxIOSettings* Settings = FbxIOSettings::Create(Manager, IOSROOT);
+    FbxImporter* Reader = FbxImporter::Create(Manager, "");
+    Require(Reader->Initialize(TCHAR_TO_UTF8(*Copy), -1, Settings) && Reader->IsFBX(), TEXT("Cannot read FBX takes"));
+    TArray<FString> Takes;
+    for (int32 I = 0; I < Reader->GetAnimStackCount(); ++I)
+    {
+        const FbxTakeInfo* Info = Reader->GetTakeInfo(I);
+        if (Info) { Takes.Add(UTF8_TO_TCHAR(Info->mName.Buffer())); }
+    }
+    return Takes;
+}
+
+// The factory imports every take and returns the last one. Take names are unique within an FBX.
+static UObject* SelectTake(UObject* Last, const FString& Temp, const FString& Take)
+{
+    TArray<UObject*> Clips;
+    GetObjectsOfClass(UAnimSequence::StaticClass(), Clips);
+    Clips.RemoveAll([&](UObject* Clip) { return !Clip->GetOutermost()->GetName().StartsWith(Temp + TEXT("/")); });
+    if (Take.IsEmpty())
+    {
+        Require(Clips.Num() == 1 && Clips[0] == Last, TEXT("Choose a take, see takes in the response"));
+        return Last;
+    }
+    for (UObject* Clip : Clips)
+    {
+        const auto* Data = Cast<UFbxAnimSequenceImportData>(CastChecked<UAnimSequence>(Clip)->AssetImportData);
+        if (Data && Data->SourceAnimationName == Take) { return Clip; }
+    }
+    throw FFailure{TEXT("Take has no animation for this skeleton: ") + Take};
 }
 
 static void ConfigureLods(UStaticMesh* Mesh, int32 Count, const FJson& Request)
@@ -540,8 +614,15 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Task->Filename = Copy;
     UFactory* Factory;
     TMap<FName, FImportLodGroup> Groups;
+    const FString Take = Request->HasField(TEXT("take")) ? String(Request, TEXT("take")) : FString();
+    Require(Animation || Take.IsEmpty(), TEXT("take requires an animation import"));
     if (Animation)
     {
+        const TArray<FString> Takes = ReadTakes(Copy);
+        TArray<TSharedPtr<FJsonValue>> TakeNames;
+        for (const FString& Label : Takes) { TakeNames.Add(MakeShared<FJsonValueString>(Label)); }
+        Response->SetArrayField(TEXT("takes"), TakeNames);
+        Require(Take.IsEmpty() || Takes.Contains(Take), TEXT("Unknown take, see takes in the response: ") + Take);
         USkeleton* Skeleton = Cast<USkeleton>(LoadExactAsset(String(Request, TEXT("skeleton"))));
         Require(Skeleton != nullptr, TEXT("Animation import requires a saved skeleton"));
         auto* Importer = MeshFactory(Request, true, false, true);
@@ -605,6 +686,7 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     UObject* Primary = Factory->ImportObject(Type, Outer, MeshImport && !Combine ? NAME_None : FName(*Name),
         RF_Public | RF_Standalone | RF_Transactional, Copy, TEXT(""), Cancelled);
     Require(Primary && !Cancelled && GWarn->GetNumErrors() == Errors, TEXT("Import failed, see errors and warnings"));
+    if (Animation) { Primary = SelectTake(Primary, Temp, Take); }
     TArray<UObject*> Imported = Factory->GetAdditionalImportedObjects();
     Imported.Insert(Primary, 0);
     Require(Imported.Num() == 1 || (MeshImport && !Combine && !Request->HasField(TEXT("expected_revision"))),

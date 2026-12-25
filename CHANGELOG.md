@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.0 (protocol 39)
+
+- Create animation layer interfaces, implement them, add self layers and link layers in an AnimGraph.
+- Render Sequencer previews and PIE frames with materials, lighting, optional collision outlines and Motion JPEG video. Captures list materials that failed to compile. Add static mesh props and a free view to sequences.
+- Play montages on a character with live Motion Warping targets and report the remaining distance and angle. Set warp modifier options such as `bIgnoreZAxis` on the notify.
+- Test props with their real mesh or Blueprint collision in PIE. Report body contacts, gaps, velocities and bones. Set animation variables, link layers and use a project map or Character Blueprint.
+- Choose a take from a multi-take FBX. The import lists the available takes.
+- Lock hands and feet to a moving actor, bone or socket with `follow`. Add and remove static mesh sockets.
+- Place pole controls when switching to IK, and key visemes on facial Control Rig controls with `face_keys`.
+
 ## 2.5.0 (protocol 38)
 
 - Added the design delivery directory to default import roots. Added optional skeletal morph targets and animation-only FBX import on an existing skeleton.
@@ -7,7 +17,7 @@
 - Added isolated animation drafts with undo and revision-checked commit, channel and range edits, actor-space sampling, IK, contact diagnostics and inline PNGs.
 - Added clip filtering, masked blending, extraction, retargeting, root edits, facial curves, montage segments and notify editing. Author Blend Spaces, Aim Offsets, AnimGraph players, pose caches, slots, states and transition rules.
 - Key Control Rig transforms in world or component space and match limb poses across IK and FK switches with `match`.
-- Preview Sequencer camera cuts and temporary edits as diagnostic frames. Run fixed-step playback and sphere physics in disposable PIE sessions. See the [protocol](docs/protocol.md#motion-editing-in-protocol-38) for limits and examples.
+- Preview Sequencer camera cuts and temporary edits as diagnostic frames. Run fixed-step playback and sphere physics in disposable PIE sessions. See the [protocol](docs/protocol.md#motion-editing) for limits and examples.
 
 ## 2.4.0 (protocol 37)
 
