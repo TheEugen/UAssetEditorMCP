@@ -1,6 +1,6 @@
 // Headless, fixed-camera diagnostic renders. Skin imported LOD0 on the CPU
 // so the preview works with NullRHI, including machines without a shader cache.
-static void CaptureMotionMesh(const FJson& Result, const FString& Directory)
+static void CaptureMotionMesh(const FJson& Result, const FString& Directory, UAnimSequence* Clip)
 {
     const FString MeshName = String(Result, TEXT("mesh"));
     USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr,
@@ -16,6 +16,9 @@ static void CaptureMotionMesh(const FJson& Result, const FString& Directory)
     Require(LOD.NumVertices && LOD.IndexBuffer.Num() && Frames.Num() == Poses.Num() &&
         int64(LOD.NumVertices) * Frames.Num() <= 12000000, TEXT("Missing geometry or too many vertices. Request fewer frames."));
     const int32 Size = 640;
+    Require(Clip && Clip->GetDataModel(), TEXT("Missing animation data"));
+    const IAnimationDataModel* Model = Clip->GetDataModel();
+    TArray<TSharedPtr<FJsonValue>> MorphSamples;
     TArray<TArray<FVector3f>> Samples;
     FBox3f Bounds(ForceInit);
     for (const auto& Entry : Poses)
@@ -39,6 +42,29 @@ static void CaptureMotionMesh(const FJson& Result, const FString& Directory)
             Bones.Add(Bone);
             Skin.Add(Inverse[I] * Bone.ToMatrixWithScale());
         }
+        // Morph displacements use reference mesh space and precede skinning.
+        const float Time = float(Frames[Samples.Num()]->AsNumber() / Model->GetFrameRate().AsDecimal());
+        TArray<FVector3f> Offsets;
+        FJson Weights = MakeShared<FJsonObject>();
+        for (const FFloatCurve& Curve : Model->GetFloatCurves())
+        {
+            UMorphTarget* Target = Mesh->FindMorphTarget(Curve.GetName());
+            if (!Target) { continue; }
+            const float Weight = Curve.FloatCurve.Eval(Time);
+            Require(FMath::IsFinite(Weight), TEXT("Non-finite morph weight"));
+            Weights->SetNumberField(Curve.GetName().ToString(), Weight);
+            if (FMath::IsNearlyZero(Weight)) { continue; }
+            int32 Count = 0;
+            const auto* Deltas = Target->GetMorphTargetDelta(0, Count);
+            Require(Deltas && Count > 0, TEXT("Missing LOD0 morph deltas: ") + Target->GetName());
+            if (Offsets.IsEmpty()) { Offsets.SetNumZeroed(LOD.NumVertices); }
+            for (int32 I = 0; I < Count; ++I)
+            {
+                Require(Offsets.IsValidIndex(Deltas[I].SourceIdx), TEXT("Invalid morph vertex"));
+                Offsets[Deltas[I].SourceIdx] += Deltas[I].PositionDelta * Weight;
+            }
+        }
+        MorphSamples.Add(JsonValue(Weights));
         TArray<FVector3f>& Points = Samples.AddDefaulted_GetRef();
         Points.SetNumZeroed(LOD.NumVertices);
         for (const FSkelMeshSection& Section : LOD.Sections)
@@ -48,6 +74,8 @@ static void CaptureMotionMesh(const FJson& Result, const FString& Directory)
             for (const FSoftSkinVertex& Vertex : Section.SoftVertices)
             {
                 FVector3f P = FVector3f::ZeroVector;
+                Require(Points.IsValidIndex(Index), TEXT("Invalid imported vertex"));
+                const FVector3f Position = Offsets.IsEmpty() ? Vertex.Position : Vertex.Position + Offsets[Index];
                 float Total = 0;
                 for (int32 J = 0; J < MAX_TOTAL_INFLUENCES; ++J)
                 {
@@ -55,7 +83,7 @@ static void CaptureMotionMesh(const FJson& Result, const FString& Directory)
                     if (!Weight) { continue; }
                     const int32 Local = Vertex.InfluenceBones[J];
                     Require(Section.BoneMap.IsValidIndex(Local) && Skin.IsValidIndex(Section.BoneMap[Local]), TEXT("Invalid mesh bone index"));
-                    P += FVector3f(Skin[Section.BoneMap[Local]].TransformPosition(Vertex.Position)) * Weight;
+                    P += FVector3f(Skin[Section.BoneMap[Local]].TransformPosition(Position)) * Weight;
                     Total += Weight;
                 }
                 Require(Total > 0 && Points.IsValidIndex(Index), TEXT("Invalid imported vertex"));
@@ -108,5 +136,6 @@ static void CaptureMotionMesh(const FJson& Result, const FString& Directory)
         Images.Add(File);
     }
     Result->RemoveField(TEXT("poses"));
+    Result->SetArrayField(TEXT("morph_weights"), MorphSamples);
     Result->SetArrayField(TEXT("images"), LevelStrings(Images));
 }

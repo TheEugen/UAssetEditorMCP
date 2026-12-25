@@ -4,8 +4,9 @@ static void MotionAction(const FJson& Request, const FJson& Response, const FStr
 {
     const FString Action = String(Request, TEXT("action"));
     const bool Create = Action == TEXT("animation_create_sequence") || Action == TEXT("animation_bake_control_rig") ||
-        Action == TEXT("sequence_create");
-    const bool Edit = Action == TEXT("animation_set_bone_keys") || Action == TEXT("sequence_apply");
+        Action == TEXT("animation_derive_sequence") || Action == TEXT("animation_ik_create") || Action == TEXT("sequence_create");
+    const bool Draft = Action == TEXT("animation_draft_worker");
+    const bool Edit = Draft || Action == TEXT("animation_ik_apply") || Action == TEXT("animation_set_bone_keys") || Action == TEXT("sequence_apply");
     const FString Package = (Create || Edit) ? PackagePath(Request) : FString();
     const FString File = Package.IsEmpty() ? FString() : AssetFilename(Package);
     IFileManager& Files = IFileManager::Get();
@@ -20,6 +21,15 @@ static void MotionAction(const FJson& Request, const FJson& Response, const FStr
         Before = Revision(File);
         Require(Before == String(Request, TEXT("expected_revision")), TEXT("Revision conflict"));
         Response->SetStringField(TEXT("revision"), Before);
+        if (Draft)
+        {
+            // A long-lived worker must not block other editors from replacing the source file on Win64.
+            UObject* Source = LoadExactAsset(Package);
+            Require(Source && Source->IsA<UAnimSequence>(), TEXT("Draft requires a saved animation sequence"));
+            Source->GetOutermost()->FullyLoad();
+            ResetLoaders(Source->GetOutermost());
+            Require(Revision(File) == Before, TEXT("Revision conflict during draft load"));
+        }
     }
     IPythonScriptPlugin* Python = IPythonScriptPlugin::Get();
     Require(Python && Python->IsPythonAvailable(), TEXT("Enable the Unreal PythonScriptPlugin for animation tools"));
@@ -36,7 +46,7 @@ static void MotionAction(const FJson& Request, const FJson& Response, const FStr
         FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Result) && Result, TEXT("No motion result"));
     if (Result->HasField(TEXT("error"))) { throw FFailure{String(Result, TEXT("error"))}; }
     if (Action == TEXT("animation_capture_frames") && Result->HasField(TEXT("mesh")))
-    { CaptureMotionMesh(Result, Directory); }
+    { CaptureMotionMesh(Result, Directory, Cast<UAnimSequence>(LoadExactAsset(String(Request, TEXT("asset"))))); }
     Response->SetObjectField(TEXT("result"), Result);
     if (!Create && !Edit)
     {
@@ -44,7 +54,7 @@ static void MotionAction(const FJson& Request, const FJson& Response, const FStr
         { Response->SetStringField(TEXT("revision"), Revision(AssetFilename(String(Request, TEXT("asset"))))); }
         return;
     }
-    const bool Preview = Boolean(Request, TEXT("dry_run"), true);
+    const bool Preview = Draft || Boolean(Request, TEXT("dry_run"), true);
     Response->SetBoolField(TEXT("dry_run"), Preview);
     if (Preview) { return; }
     UPackage* Target = FindPackage(nullptr, *Package);

@@ -1,8 +1,8 @@
-# UAsset Agent JSON protocol, version 37
+# UAsset Agent JSON protocol, version 38
 
 ### Working with Unreal Editor open on Win64
 
-Use the protocol 37 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
+Use the protocol 38 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
 
 ```ini
 [UAssetAgent]
@@ -34,7 +34,7 @@ Enable Unreal's Python Editor Script Plugin and Sequencer Scripting. Enable Cont
 #### Bone tracks and diagnostics
 
 1. Call `animation_inspect_skeleton` on a skeleton, skeletal mesh or sequence. Each bone has a zero-based parent index (-1 for root) and local reference transform. Use the exact bone names returned.
-2. Use `animation_create_sequence` with integer fps (1?240) and duration in seconds spanning a whole number of frames. Supply local translation in cm, a unit quaternion in XYZW order and scale. Omitted components use the reference transform at that key. Times are strictly increasing integer display frames. End poses hold outside the supplied keys. Position and scale interpolate linearly. Rotation takes the short quaternion arc.
+2. Use `animation_create_sequence` with integer fps (1–240) and duration in seconds spanning a whole number of frames. Supply local translation in cm, a unit quaternion in XYZW order and scale. Omitted components use the reference transform at that key. Times are strictly increasing integer display frames. End poses hold outside the supplied keys. Position and scale interpolate linearly. Rotation takes the short quaternion arc.
 
 ```json
 {
@@ -59,7 +59,7 @@ Enable Unreal's Python Editor Script Plugin and Sequencer Scripting. Enable Cont
 
 3. Save with `dry_run:false`. Use `animation_preview` with `asset`, `frames` and optional `bones` to scrub saved poses in local and component space. For example, 30 fps over 1.5 seconds has samples 0 through 45. Use `animation_set_bone_keys` with `asset`, `expected_revision` and the same `tracks` format to replace only the named tracks.
 4. Call `animation_validate` with optional `feet`, inclusive `start` and `end`, sample `frames` and `bones`. It reports timing, tracks missing from the skeleton, root displacement and each foot's maximum component-space distance in cm from the first pose in the interval. Choose a planted interval. Actor motion outside the clip is excluded.
-5. Call `animation_capture_frames` with `asset`, `frames` (1?120) and `view` (`side`, `front`, `top`). The default draws bones. Supply a compatible skeletal `mesh` for shaded CPU renders of the skinned imported LOD0. All frames share one orthographic framing. These diagnostic PNGs omit materials, morphs, cloth and scene lighting. If imported geometry is missing, omit `mesh`. The absolute paths in `result.images` point into the run directory. Preview and capture do not save project content.
+5. Call `animation_capture_frames` with `asset`, `frames` (1–120) and `view` (`side`, `front`, `top`). The default draws bones. Supply a compatible skeletal `mesh` for shaded CPU renders of the skinned imported LOD0 with matching morph curves. All frames share one orthographic framing. These diagnostic PNGs omit materials, cloth and scene lighting. If imported geometry is missing, omit `mesh`. The absolute paths in `result.images` point into the run directory. Preview and capture do not save project content.
 
 #### Level Sequences and cameras
 
@@ -104,15 +104,83 @@ Use `animation_inspect_controls` on a rig Blueprint. Add a `control_keys` operat
 
 Bake a saved binding via `animation_bake_control_rig` with the new clip `asset`, source `sequence`, `binding`, matching `skeleton` and optional saved `level`. Rig keys and baking run in an isolated offscreen editor because UE 5.4 requires editor modes for track creation. Only the requested output package is published. Verify the baked clip using `animation_preview` and `animation_validate`. Rig graph changes still use `blueprint_apply`.
 
+#### Motion editing in protocol 38
+
+Install the plugin and client together. Use a disposable project for playback. Existing asset edits require the saved `expected_revision`. Preview first, then send the same request with `dry_run:false` to publish. Keep the revision from each save. Offscreen editors read saved packages.
+
+**Control spaces.** `animation_inspect_controls` returns local and component transforms, parent weights (location, rotation, scale), limit flags and scalar limits. To sample an evaluated rig, add `"controls":{"Hero":["hand_l_ik_ctrl","arm_l_fk_ik_switch"]}` to `sequence_preview`. Select one rig per binding. For a transform control key, set `space` to component or world to convert an absolute target into the evaluated parent space. These two modes accept XYZW rotation. Local control channels retain Euler degrees. Key actor and parent transforms before dependent controls.
+
+**IK and FK switching.** Add `match` to a boolean switch key in `control_keys` to keep the pose across the switch. The worker evaluates the spawnable character at that frame with the earlier keys, then keys each listed control to its bone. List parents before children. Each entry takes `control`, `bone`, optional `channels` (default translation and rotation) and an optional `offset` transform from bone to control axes. Compare the bone and control rotations in `sequence_preview` to find the offset. The Lyra Manny hand controls need the X rotation shown here.
+
+```json
+{"op":"control_keys","binding":"Hero","rig":"/Game/Characters/Heroes/Mannequin/Rig/CR_Mannequin_Body","keys":[
+  {"control":"arm_l_fk_ik_switch","frame":12,"value":false,"match":[
+    {"control":"upperarm_l_fk_ctrl","bone":"upperarm_l"},
+    {"control":"lowerarm_l_fk_ctrl","bone":"lowerarm_l"},
+    {"control":"hand_l_fk_ctrl","bone":"hand_l","offset":{"rotation":[-0.70710678,0,0,0.70710678]}}]},
+  {"control":"arm_l_fk_ik_switch","frame":18,"value":true,"match":[
+    {"control":"hand_l_ik_ctrl","bone":"hand_l","offset":{"rotation":[-0.70710678,0,0,0.70710678]}}]}]}
+```
+
+Pole controls are not solved. Preview the frames on both sides of each switch and check elbow or knee direction.
+
+**Channel and range edits.** Pass `edits` to `animation_set_bone_keys` in execution order. Frame bounds are inclusive. This example replaces only wrist rotation at samples 20 through 30.
+
+```json
+{"op":"range","bone":"hand_r","keys":[{"frame":20,"rotation":[0,0,0,1]},{"frame":30,"rotation":[0,0,0.6,0.8]}],"easing":"smooth"}
+```
+
+- `key` changes only supplied fields at exact frames. `range` interpolates supplied channels independently and holds endpoints. `offset` adds local translation, composes rotation and multiplies scale. Optional `start` and `end` default to the outer keys. Choose `linear`, `smooth` or `hold` easing. Quaternions use normalized XYZW.
+- `delete` fills the interval from adjacent samples, holding the remaining side at an endpoint. `smooth` averages with neighbors. `retime` resamples `source_frames:[a,b]` into the interval. These operations accept `channels` from translation, rotation and scale. Trim by deriving a new clip.
+- For `key` or `range`, choose `space` from local, component or world. Supply `actor` at request level as a transform or increasing transform keys with absolute frames. Preview reports all three spaces. The default actor transform is identity.
+- Use `channel_keys` in `sequence_apply` for one transform or rig channel. Select `binding`, zero-based `track`, `section` and exact `channel` from inspection. Each key supplies `frame` and either `delete:true` or `value`. Numeric channels support `interpolation` of linear, hold or cubic and optional `tangents:[arrive,leave]`.
+
+**Constraints.** The following edit solves the two bones above a hand. Supply a constant transform or sampled trajectory for each target, support, offset and pole. Coordinates are in cm. The pole is in world space. Bend limits are degrees from full extension. The result includes per-frame residuals and maximum error.
+
+```json
+{"op":"ik","bone":"hand_r","start":4,"end":25,"target":{"translation":[40,35,115]},"pole":{"translation":[5,60,90]},"bend":[5,150],"weight":1,"release":4}
+```
+
+A target is relative to its support. Omit the target to plant at the initial position relative to the moving support. Supply sampled socket transforms as targets, or use `target_bone` on this character. Use `offset` for attachment, `align:true` for orientation and `release` for a linear fade over the last frames. For `look_at`, supply a target and optional local `axis` (default +X). These edits bake bone rotations. To switch a Control Rig limb between IK and FK, use `match` below.
+
+**Drafts.** Keep one MCP connection open. Send `animation_draft` with `op:"open"`, clip `asset`, `expected_revision` and optional `actor`, `mesh` and `rig`. Include the returned `draft_id` and current integer `draft_revision` in every subsequent call. Use `edit` with `edits`, `preview` with frames and bones, `capture` with frames and view for skeleton PNGs, `validate`, `undo`, `discard` or `commit`. An edit group counts as one undo step. Commit replays the groups against the original revision through normal publication. Only `commit` with `dry_run:false` can save. The worker holds one AnimSequence for up to 300 idle seconds, 32 groups or 300,000 stored bone samples. Disconnecting discards unpublished changes.
+
+**Validation.** Add `contacts` or `thresholds` to `animation_validate`. Example arguments for a clip in world space follow.
+
+```json
+{"contacts":[{"kind":"plant","bone":"foot_l","start":0,"end":10,"support":[{"frame":0,"translation":[0,0,0]},{"frame":10,"translation":[10,0,0]}],"tolerance_cm":1}],"thresholds":{"loop_cm":2,"loop_deg":5,"rotation_deg":45,"speed_cm_s":900,"acceleration_cm_s2":2000}}
+```
+
+Use `ground` for support-local Z penetration or floating and `grip` with `target` for 3D distance. Findings group consecutive failures with peak error and units. Optional `checks` accept `start`, `end` and `tolerance` on the error. Geometry estimates require explicit assumptions.
+
+- `stretch` and `self_intersection` use two `bones` and `distance_cm` as maximum length or minimum sphere separation.
+- `joint_limits` measures bend of three ordered bones against `bend:[min,max]` in degrees. `balance` measures horizontal distance from a center bone to the line segment between two support bones.
+- `root_motion_consistency` compares the world root with a supplied `target` trajectory. See `estimates` and `unavailable` for coverage.
+
+**Search and derive.** `animation_find_clips` takes a skeleton or clip as `asset` and up to 128 `candidates` or a bounded content `folder`. Optional `ranges` filter duration, travel_cm, speed_cm_s and turn_deg by [min,max]. Travel and turn compare root endpoints. `animation_derive_sequence` takes a new `asset`, saved `source`, optional inclusive `start` and `end`, playback `rate`, root translation multiplier `stride`, `in_place` and `additive` of local or mesh against the reference pose. It copies bone motion only. Each entry in `layers` specifies a compatible `clip`, target `bones`, `weight` (0–1) and optional `mirror:true` for left/right reference-relative motion. Layers span the selected range. Set `root_motion` with flags `enabled`, `force_lock`, `normalized` and `lock` of reference, first or zero. The `warp` root edit applies a smooth correction from `start` to `end` toward local `target` translation and/or rotation.
+
+**Import and retarget.** `blueprint_import_animation` takes a trusted single-take FBX `source`, existing project `skeleton` and destination `asset`. Optional `start_frame` and `end_frame` select a range. `sample_rate` is automatic at 0 or 1–240 fps. Select source bounds whose duration is a whole number of output frames. Unreal rejects fractional endpoints. Enable IK Rig for the following operations.
+
+- `animation_ik_create` takes `kind:"rig"` or `"retargeter"` and `operations`. Inspect with `animation_ik_inspect` and update with `animation_ik_apply`.
+- Rig operations include `mesh` with mesh path, `root` with bone, `goal` with name and bone, `chain` with name, start, end and optional goal, and `remove_chain` with name.
+- Retargeter operations include `rig` with side (source or target) and asset, `map` with source and target chain names, and `pose` with side, name, optional create, root_offset and rotations keyed by bone.
+- Pass `retarget` with retargeter `asset`, `source_mesh`, `target_mesh` and `required_chains` to `animation_derive_sequence`. Missing required target mappings stop the bake.
+
+**Sequencer and playback.** `sequence_preview` takes a saved sequence `asset`, `frames` and optional `level`, `bones` and temporary `operations` using sequence edit syntax. Spawnable character poses use a temporary Sequencer bake (up to 3,600 display frames). Set `capture:true` for diagnostic skeleton PNGs and a contact sheet from the active cut or specified `camera` binding. Props appear as axes. Materials, lighting, collision overlays and video are unavailable. For PNG capture calls use `inline:true` to receive MCP image blocks up to 12 MiB total before base64 encoding.
+
+`animation_pie` requires a closed disposable Win64 project, `disposable:true`, a clip, montage or AnimBlueprint `asset`, and compatible `mesh`. It runs the Entry map at 10–120 `fps` for 1–600 `steps`. Top-level `samples` include the initial pose at step zero, actor transforms, queued notifies and available montage data. Supply a `machine` name for state and weight. Add `prop:{"bone":"hand_r","location":[-65,-34,131]}` for a 5 cm contact sphere and a 10 cm simulated sphere without gravity. Inspect sphere gap, velocity, position and `stopped`. This is a fixed-step proxy test. It does not reproduce gameplay collision setup or live warp targets.
+
+
 ### Import FBX meshes and PNG textures on Win64
 
 All import tools perform a real import into temporary packages by default. Check the returned measurements, then repeat with `dry_run:false` and the returned `source_sha256` to pin the input. The Python client supplies the action for MCP calls. For CLI requests use the full JSON shown below.
 
-The commandlet reads local files under `F:/pp-blender-agentic` by default. To replace that list, configure the project's `Config/DefaultEngine.ini`. Add one entry for each trusted directory.
+The default import roots are `F:/pp-blender-agentic` and `F:/pp-design-agentic`. Configured roots replace both defaults. Add one entry per trusted directory to the project's `Config/DefaultEngine.ini`.
 
 ```ini
 [UAssetAgent]
 +ImportRoots=F:/pp-blender-agentic
++ImportRoots=F:/pp-design-agentic
 +ImportRoots=D:/Art/Deliveries
 ```
 
@@ -434,6 +502,48 @@ In an animation pose graph, add the node with one or more branch-filter layers. 
 ```json
 {"action":"asset_create","asset":"/Game/Animations/AM_Dodge","class":"/Script/Engine.AnimMontage","montage":{"sequence":"/Game/Animations/AS_Dodge","slot":"DefaultSlot"},"dry_run":true}
 ```
+
+#### Montage and notify operations
+
+Use `blueprint_asset_inspect` for `notifies`, track names, instance properties and IDs. Supply operations on asset creation or via `blueprint_asset_apply`. Times and durations are seconds. For example, on a 1.5 second montage use the following array.
+
+```json
+[
+  {"op":"edit_montage","tracks":[{"slot":"DefaultSlot","segments":[{"clip":"/Game/Motion/A_Step","start":0,"end":0.5,"rate":2,"loops":2},{"clip":"/Game/Motion/A_Step","start":0.5,"end":1.5}]}],"sections":[{"name":"Start","time":0,"next":"Loop"},{"name":"Loop","time":0.5,"next":"Loop"},{"name":"End","time":1,"next":"None"}],"blend_in":0.125,"blend_out":0.25},
+  {"op":"add_notify","class":"/Script/Engine.AnimNotify_PlaySound","track":"Magazine","time":0.25,"properties":{"VolumeMultiplier":"0.5"}},
+  {"op":"add_notify","class":"/Script/Engine.AnimNotifyState_DisableRootMotion","track":"Magazine","time":0.5,"duration":0.375}
+]
+```
+
+Supplying `tracks` replaces the complete layout. Segments play consecutively within each registered slot. All slots must share a group. Supply just `slot` and zero-based `track` to rename a slot. Supplying `sections` replaces section links and times starting at zero. Notify operations also work on AnimSequences. Use `edit_notify` with `id` and changed fields, or `remove_notify` with `id`. Tracks are created as needed. For a Motion Warping notify state use `warp_target` to name the owned modifier's target. The game must provide its runtime transform.
+
+#### Blend Spaces and facial curves
+
+Create a `/Script/Engine.BlendSpace`, `BlendSpace1D`, `AimOffsetBlendSpace` or `AimOffsetBlendSpace1D` with a `set_blend_space` operation. Supply `skeleton`, one or two `axes` with name, min, max and optional divisions, smoothing and wrap, plus `samples` with clip and point arrays. The operation replaces the layout. Use mesh-space additive clips for Aim Offsets. Pass `sample_points` such as `[[0,0],[0.2,0.5]]` to `blueprint_asset_inspect` to read `blend_space.weights` for each point.
+
+For skeletal FBX import set `options.morph_targets:true` to import shapes. Inspect the mesh's `morph_targets`. The following AnimSequence operation replaces the two named curves with linear weights. Missing mapped channels at a key default to zero. Unknown shapes fail before publication. Use `animation_capture_frames` with the mesh for CPU renderings and per-frame `morph_weights`.
+
+```json
+{"op":"set_face_keys","mesh":"/Game/Characters/SK_Face","mapping":{"AH":"jawOpen","blink":"eyeBlink"},"keys":[{"time":0,"values":{}},{"time":0.12,"values":{"AH":0.8}},{"time":0.25,"values":{"blink":1}},{"time":0.32,"values":{}}]}
+```
+
+#### Const Blueprints and animation graphs
+
+Ordinary const Blueprint classes return `kind:"const"` and retain their const status. Reparenting is unavailable. Item definitions and experience definitions retain their specialized kinds. Inspect a function graph's `const` and `locals`. Use `add_local_variable` with graph, name, type and optional default. For `add_node` kinds get and set, specify `variable` and `local:true` to use a function local.
+
+Animation pose graphs support `add_node` with `sequence_player` or `blend_space_player` and an `asset`, `slot` and a registered `slot` name, `two_way_blend`, or `save_cached_pose` and `use_cached_pose` with the same `cache` name. For a state machine, start a batch with these operations.
+
+```json
+[
+  {"op":"add_node","graph":"AnimGraph","kind":"state_machine","id":"machine","name":"Locomotion"},
+  {"op":"add_state","graph":"AnimGraph","machine":"machine","id":"idle","name":"Idle","result_id":"idleOut"},
+  {"op":"add_state","graph":"AnimGraph","machine":"machine","id":"jog","name":"Jog","result_id":"jogOut"},
+  {"op":"add_transition","graph":"AnimGraph","machine":"machine","id":"transition","from_state":"idle","to_state":"jog","name":"StartJog","result_id":"rule","blend_seconds":0.125}
+]
+```
+
+The first state becomes the entry unless overridden with `entry:true`. Use unique graph names. Within each new state graph connect a player's Pose to the result alias at pin Result. In the StartJog graph connect a boolean expression to the rule alias at bCanEnterTransition. Connect the machine's Pose through a slot to the AnimGraph result. Inspect `bound_graph` paths and pin links to edit existing graphs. See `tests/integration_pose_nodes.py` for a complete speed rule. Linked layer interfaces and implementations are outside these operations.
+
 
 ### Animation sequences
 

@@ -166,12 +166,25 @@ void StartLiveEditor()
             Id.ToString(EGuidFormats::Digits).ToLower());
         FCoreDelegates::OnFEngineLoopInitComplete.AddLambda([Run]()
         {
+            if (FParse::Param(FCommandLine::Get(), TEXT("UAssetAgentPlayback")))
+            {
+                TSharedRef<FPlaybackJob> Playback = MakeShared<FPlaybackJob>(Run);
+                LiveTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+                    [Playback](float) { return Playback->Tick(); }));
+                return;
+            }
             LiveTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Run](float)
             {
                 const FString Params = FString::Printf(TEXT("-Request=\"%s\" -Response=\"%s\""),
                     *(Run / TEXT("request.json")), *(Run / TEXT("response.json")));
                 NewObject<UUAssetAgentCommandlet>()->Main(Params);
-                FPlatformMisc::RequestExit(false);
+                // Retargeting schedules a content browser callback on the editor's
+                // next tick. Let it release its level editor window before shutdown.
+                LiveTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+                {
+                    FPlatformMisc::RequestExit(false);
+                    return false;
+                }), 1.0f);
                 return false;
             }), 0.5f);
         });

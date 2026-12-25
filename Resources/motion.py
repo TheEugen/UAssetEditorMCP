@@ -114,6 +114,271 @@ def dense(keys, count, ref):
                u.Vector(*interpolate(a[3], b[3], t)))
 
 
+CHANNELS = ("translation", "rotation", "scale")
+IDENTITY = dict(translation=[0, 0, 0], rotation=[0, 0, 0, 1], scale=[1, 1, 1])
+
+
+def sub(a, b):
+    return [x - y for x, y in zip(a, b)]
+
+
+def cross(a, b):
+    return [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
+
+
+def product(a, b):
+    return [a[3]*y + b[3]*x + z for x, y, z in zip(a, b, cross(a, b))] + [
+        a[3]*b[3] - sum(x*y for x, y in zip(a[:3], b[:3]))]
+
+
+def inverse(q):
+    return [-q[0], -q[1], -q[2], q[3]]
+
+
+def rotate(q, point):
+    return product(product(q, point + [0]), inverse(q))[:3]
+
+
+def compose(parent, child):
+    p = rotate(parent["rotation"], [x*s for x, s in zip(child["translation"], parent["scale"])])
+    return dict(translation=[x+y for x, y in zip(parent["translation"], p)],
+                rotation=product(parent["rotation"], child["rotation"]),
+                scale=[x*y for x, y in zip(parent["scale"], child["scale"])])
+
+
+def relative(parent, child):
+    q = inverse(parent["rotation"])
+    p = rotate(q, sub(child["translation"], parent["translation"]))
+    require(all(abs(s) > 1e-8 for s in parent["scale"]), "Singular transform")
+    return dict(translation=[x/s for x, s in zip(p, parent["scale"])],
+                rotation=product(q, child["rotation"]),
+                scale=[x/s for x, s in zip(child["scale"], parent["scale"])])
+
+
+def angle(a, b):
+    dot = sum(x*y for x, y in zip(a, b)) / (math.hypot(*a) * math.hypot(*b))
+    return math.degrees(2 * math.acos(min(1, abs(dot))))
+
+
+def checked_channel(name, value):
+    values = vector(value, 4 if name == "rotation" else 3)
+    if name == "rotation":
+        require(abs(math.hypot(*values) - 1) < 1e-4, "Expected normalized xyzw quaternion")
+        return [v / math.hypot(*values) for v in values]
+    return values
+
+
+def curve(keys, last, easing="linear"):
+    """Build independent, endpoint-held channels. Missing fields are never reset."""
+    require(isinstance(keys, list) and 0 < len(keys) <= last + 1, "Invalid key count")
+    require(easing in ("linear", "smooth", "hold"), "Unknown easing")
+    points = {}
+    previous = -1
+    for key in keys:
+        require(set(key) <= {"frame", *CHANNELS} and len(key) > 1, "Invalid transform key")
+        previous = frame(key["frame"], previous + 1, last)
+        for name in CHANNELS:
+            if name in key:
+                points.setdefault(name, []).append((previous, checked_channel(name, key[name])))
+
+    def evaluate(f):
+        from bisect import bisect_right
+        result = {}
+        for name, samples in points.items():
+            i = bisect_right(samples, f, key=lambda pair: pair[0])
+            a, x = samples[max(i - 1, 0)]
+            b, y = samples[min(i, len(samples) - 1)]
+            t = (f - a) / (b - a) if b > a else 0
+            if easing == "smooth":
+                t = t*t*(3 - 2*t)
+            elif easing == "hold":
+                t = 0
+            result[name] = interpolate(x, y, t, name == "rotation")
+        return result
+    return evaluate
+
+
+def trajectory(spec, last):
+    if spec is None:
+        return lambda f: IDENTITY
+    keys = spec if isinstance(spec, list) else [dict(spec, frame=0)]
+    evaluate = curve(keys, last)
+    return lambda f: {**IDENTITY, **evaluate(f)}
+
+
+def patch_samples(samples, edit, parent=None):
+    """Edit a baked track in place. All bounds are inclusive."""
+    last = len(samples) - 1
+    op = edit["op"]
+    keys = edit.get("keys", [])
+    lo = frame(edit.get("start", keys[0]["frame"] if keys else 0), 0, last)
+    hi = frame(edit.get("end", keys[-1]["frame"] if keys else last), lo, last)
+    if op == "warp":
+        require(hi > lo, "A warp needs at least two frames")
+        target = edit["target"]
+        require(target and set(target) <= {"translation", "rotation"}, "Supply target translation or rotation")
+        goal = {k: checked_channel(k, v) for k, v in target.items()}
+        shift = sub(goal.get("translation", samples[hi]["translation"]), samples[hi]["translation"])
+        q = samples[hi]["rotation"]
+        delta = product(goal.get("rotation", q), inverse(q))
+        for f in range(lo, hi + 1):
+            alpha = (f-lo)/(hi-lo)
+            alpha = alpha*alpha*(3-2*alpha)
+            row = dict(samples[f])
+            if "translation" in goal:
+                row["translation"] = [x+alpha*d for x, d in zip(row["translation"], shift)]
+            if "rotation" in goal:
+                row["rotation"] = product(interpolate(IDENTITY["rotation"], delta, alpha, True), row["rotation"])
+            samples[f] = row
+        return
+    if op in ("key", "range", "offset"):
+        evaluate = curve(keys, last, edit.get("easing", "linear"))
+        require(lo <= keys[0]["frame"] <= keys[-1]["frame"] <= hi, "Key outside edit interval")
+        space = edit.get("space", "local")
+        require(space in ("local", "component", "world") and (op != "offset" or space == "local"), "Invalid edit space")
+        fields = {k["frame"]: set(k) - {"frame"} for k in keys}
+        for f in (fields if op == "key" else range(lo, hi + 1)):
+            values = evaluate(f)
+            if op == "key":
+                values = {k: values[k] for k in fields[f]}
+            if space != "local":
+                base = parent(f, space)
+                converted = relative(base, {**compose(base, samples[f]), **values})
+                values = {k: converted[k] for k in values}
+            elif op == "offset":
+                shifted = compose({**IDENTITY, **values}, samples[f])
+                if "translation" in values:
+                    shifted["translation"] = [x+y for x, y in zip(samples[f]["translation"], values["translation"])]
+                values = {k: shifted[k] for k in values}
+            samples[f] = {**samples[f], **values}
+        return
+    require(op in ("delete", "smooth", "retime"), "Unknown track operation")
+    channels = edit.get("channels", CHANNELS)
+    require(channels and set(channels) <= set(CHANNELS), "Invalid channels")
+    old = samples[:]
+    if op == "retime":
+        a, b = [frame(v, 0, last) for v in edit["source_frames"]]
+    else:
+        require(op != "delete" or lo > 0 or hi < last, "Cannot remove all samples")
+    for f in range(lo, hi + 1):
+        if op == "retime":
+            x = a + (b-a) * (f-lo) / max(hi-lo, 1)
+            i, j, t = math.floor(x), math.ceil(x), x - math.floor(x)
+        elif op == "delete":
+            i = lo - 1 if lo else hi + 1
+            j = hi + 1 if hi < last else i
+            t = (f - i) / (j - i) if i != j else 0
+        else:
+            i, j, t = max(f-1, 0), min(f+1, last), .5
+        row = dict(old[f])
+        for k in channels:
+            v = interpolate(old[i][k], old[j][k], t, k == "rotation")
+            row[k] = interpolate(old[f][k], v, .5, k == "rotation") if op == "smooth" else v
+        samples[f] = row
+
+
+
+def unit(v):
+    size = math.hypot(*v)
+    require(size > 1e-8, "Degenerate direction or limb")
+    return [x/size for x in v]
+
+
+def aim_quat(a, b):
+    a, b = unit(a), unit(b)
+    q = cross(a, b) + [1 + sum(x*y for x, y in zip(a, b))]
+    if q[3] < 1e-8:
+        axis = [1, 0, 0] if abs(a[0]) < .9 else [0, 1, 0]
+        return unit(cross(a, axis)) + [0]
+    return unit(q)
+
+
+def solve_joint(a, b, c, target, pole, limits):
+    """Two rigid segments, bend measured from full extension."""
+    length, lower = math.dist(a, b), math.dist(b, c)
+    require(min(length, lower) > 1e-6, "Zero-length limb")
+    low, high = vector(limits, 2)
+    require(0 <= low <= high <= 180, "Invalid bend limits")
+    def reach(deg):
+        return math.sqrt(max(0, length**2 + lower**2 + 2*length*lower*math.cos(math.radians(deg))))
+    distance = math.dist(a, target)
+    direction = unit(sub(target, a) if distance > 1e-6 else sub(b, a))
+    d = max(1e-7, min(max(distance, reach(high)), reach(low)))
+    lateral = cross(cross(direction, sub(pole, a)), direction)
+    if math.hypot(*lateral) < 1e-7:
+        lateral = cross(cross(direction, sub(b, a)), direction)
+    if math.hypot(*lateral) < 1e-7:
+        lateral = cross(direction, [1, 0, 0] if abs(direction[0]) < .9 else [0, 1, 0])
+    x = (length**2 - lower**2 + d**2) / (2*d)
+    y = math.sqrt(max(0, length**2 - x*x))
+    joint = [p+x*i+y*j for p, i, j in zip(a, direction, unit(lateral))]
+    end = [p+d*i for p, i in zip(a, direction)]
+    return joint, end
+
+
+def constrain(clip, edit, actor, parents, last):
+    tip = edit["bone"]
+    look = edit["op"] == "look_at"
+    chain = [tip]
+    if not look:
+        for _ in range(2):
+            require(parents[chain[0]], "IK requires a three-bone chain")
+            chain.insert(0, parents[chain[0]])
+    lo = frame(edit["start"], 0, last)
+    hi = frame(edit["end"], lo, last)
+    release = frame(edit.get("release", 0), 0, hi-lo)
+    weight = number(edit.get("weight", 1))
+    require(0 <= weight <= 1, "Invalid constraint weight")
+    support = trajectory(edit.get("support"), last)
+    offset = trajectory(edit.get("offset"), last)
+    target = trajectory(edit["target"], last) if "target" in edit else None
+    target_bone = edit.get("target_bone")
+    require(target_bone is None or target_bone in parents, "Unknown target bone")
+    require(not (target_bone and target), "Choose a bone or a transform")
+    require(not look or target_bone or target, "Missing look-at target")
+    pole = trajectory(edit["pole"], last) if "pole" in edit else None
+    tracks = {name: [] for name in chain}
+    goals = []
+    for f in range(last + 1):
+        pose = pose_at(clip, f)
+        for name in chain:
+            tracks[name].append(transform(pose.get_bone_pose(name)))
+        if not lo <= f <= hi:
+            continue
+        def world(name):
+            return compose(actor(f), component(pose, name)) if name else actor(f)
+        initial = [world(name) for name in chain]
+        if f == lo:
+            anchor = relative(support(f), initial[-1])
+        base = world(target_bone) if target_bone else compose(support(f), target(f) if target else anchor)
+        goal = compose(base, offset(f))
+        goals.append(goal["translation"])
+        parent_rotation = world(parents[chain[0]])["rotation"]
+        if look:
+            axis = rotate(initial[0]["rotation"], vector(edit.get("axis", [1, 0, 0])))
+            rotations = [product(aim_quat(axis, sub(goals[-1], initial[0]["translation"])), initial[0]["rotation"])]
+        else:
+            a, b, c = [v["translation"] for v in initial]
+            joint, end = solve_joint(a, b, c, goals[-1], pole(f)["translation"] if pole else b, edit.get("bend", [0, 180]))
+            rotations = [product(aim_quat(sub(b, a), sub(joint, a)), initial[0]["rotation"]),
+                         product(aim_quat(sub(c, b), sub(end, joint)), initial[1]["rotation"]),
+                         goal["rotation"] if edit.get("align") else initial[2]["rotation"]]
+        strength = weight * (min(1, (hi-f)/release) if release else 1)
+        for name, q in zip(chain, rotations):
+            local = tracks[name][-1]
+            local["rotation"] = interpolate(local["rotation"], product(inverse(parent_rotation), q), strength, True)
+            parent_rotation = q
+    for name in chain:
+        write_samples(clip, name, tracks[name])
+    report = dict(bone=tip, start=lo, end=hi)
+    if not look:
+        errors = [math.dist(compose(actor(f), component(pose_at(clip, f), tip))["translation"], goal)
+                  for f, goal in enumerate(goals, lo)]
+        report.update(residual_cm=errors, max_error_cm=max(errors))
+    return report
+
+
+
 def author(req):
     fresh = req["action"] == "animation_create_sequence"
     if fresh:
@@ -127,8 +392,11 @@ def author(req):
         count = clip.data_model_interface.get_number_of_frames()
     pose = clip.get_skeleton().get_reference_pose()
     bones = {str(x) for x in pose.get_bone_names()}
-    tracks = req["tracks"]
-    require(isinstance(tracks, list) and tracks and len(tracks) * (count + 1) <= 2000000, "Invalid track count")
+    tracks = req.get("tracks", [])
+    edits = req.get("edits", [])
+    require(isinstance(tracks, list) and isinstance(edits, list) and (tracks or edits)
+            and (len(tracks) + len(edits)) * (count + 1) <= 2000000, "Invalid track or edit count")
+    require(not (fresh and edits), "Range edits require a saved clip")
     seen = set()
     ctrl = clip.controller
     ctrl.open_bracket("Author bone tracks", False)
@@ -146,7 +414,47 @@ def author(req):
             require(ctrl.set_bone_track_keys(bone, *[list(v) for v in values], False), "Cannot set keys on " + bone)
     finally:
         ctrl.close_bracket(False)
-    return sample(clip, dict(frames=[0, count], bones=sorted(seen)))
+    actor = trajectory(req.get("actor"), count)
+    constraints = []
+    if edits:
+        parents = parent_map(clip)
+        for edit in edits:
+            bone = edit["bone"]
+            require(bone in bones, "Unknown bone " + bone)
+            seen.add(bone)
+            if edit["op"] == "warp":
+                require(parents[bone] is None, "A trajectory warp requires the root")
+            if edit["op"] in ("ik", "look_at"):
+                constraints.append(constrain(clip, edit, actor, parents, count))
+                continue
+            def parent(f, space):
+                p = parents[bone]
+                base = component(pose_at(clip, f), p) if p else IDENTITY
+                return compose(actor(f), base) if space == "world" else base
+            samples = [transform(pose_at(clip, f).get_bone_pose(bone)) for f in range(count + 1)]
+            patch_samples(samples, edit, parent)
+            write_samples(clip, bone, samples)
+    result = sample(clip, dict(frames=[0, count], bones=sorted(seen), actor=req.get("actor")))
+    if constraints:
+        result["constraints"] = constraints
+    return result
+
+
+def parent_map(clip):
+    bones = hierarchy(clip.get_path_name().split(".")[0])["bones"]
+    return {b["name"]: bones[b["parent"]]["name"] if b["parent"] >= 0 else None for b in bones}
+
+
+def write_samples(clip, bone, samples):
+    ctrl = clip.controller
+    if not clip.data_model_interface.is_valid_bone_track_name(bone):
+        require(ctrl.add_bone_curve(bone, False), "Cannot add bone " + bone)
+    arrays = [[cls(*s[k]) for s in samples] for k, cls in zip(CHANNELS, (u.Vector, u.Quat, u.Vector))]
+    require(ctrl.set_bone_track_keys(bone, *arrays, False), "Cannot update " + bone)
+
+
+def component(pose, bone):
+    return transform(pose.get_bone_pose(bone, u.AnimPoseSpaces.WORLD))
 
 
 def timing(clip):
@@ -181,10 +489,12 @@ def sample(clip, req):
     require(all(b in all_bones for b in bones + feet), "Unknown bone in pose query")
     result["invalid_tracks"] = sorted(set(result["tracks"]) - set(all_bones))
     result["poses"] = []
+    actor = trajectory(req.get("actor"), last)
     for f in frames(req, last):
         pose = pose_at(clip, f)
         result["poses"].append(dict(frame=f, bones={
-            b: dict(local=transform(pose.get_bone_pose(b)), component=transform(pose.get_bone_pose(b, u.AnimPoseSpaces.WORLD)))
+            b: dict(local=transform(pose.get_bone_pose(b)), component=component(pose, b),
+                    world=compose(actor(f), component(pose, b)))
             for b in bones}))
     if req.get("action") == "animation_validate":
         start = frame(req.get("start", 0), 0, last)
@@ -200,11 +510,169 @@ def sample(clip, req):
                 result["foot_drift_cm"][b] = max(result["foot_drift_cm"][b], math.dist(initial[b], positions[b]))
         result["root_displacement_cm"] = [v - w for v, w in zip(positions[all_bones[0]], initial[all_bones[0]])]
         result["interval"] = [start, end]
+        if any(k in req for k in ("contacts", "thresholds", "checks")):
+            result.update(diagnose(req, result, all_bones, actor, lambda f, names: evaluated(clip, f, names)))
     return result
 
+
+def evaluated(clip, f, names):
+    pose = pose_at(clip, f)
+    return {b: component(pose, b) for b in names}
+
+def geometry_check(spec, root, last):
+    """Return participating bones, units and a nonnegative error function."""
+    kind = spec["kind"]
+    if kind == "root_motion_consistency":
+        expected = trajectory(spec["target"], last)
+        return [root], "cm", lambda f, p: math.dist(p[0], expected(f)["translation"])
+    names = spec["bones"]
+    require(isinstance(names, list) and len(set(names)) == len(names), "Use distinct bones")
+    if kind in ("stretch", "self_intersection"):
+        distance = number(spec["distance_cm"])
+        require(len(names) == 2 and distance > 0, "Supply two bones and positive distance_cm")
+        # Minimum separation of proxy spheres, or maximum length of a limb.
+        sign = 1 if kind == "stretch" else -1
+        return names, "cm", lambda f, p: max(0, sign * (math.dist(*p) - distance))
+    require(len(names) == 3, "Supply three bones")
+    if kind == "joint_limits":
+        lo, hi = vector(spec["bend"], 2)
+        require(0 <= lo <= hi <= 180, "Invalid bend limits")
+
+        def joint_error(f, points):
+            a, b, c = points
+            dot = sum(x*y for x, y in zip(unit(sub(b, a)), unit(sub(c, b))))
+            bend = math.degrees(math.acos(max(-1, min(1, dot))))
+            return max(lo-bend, bend-hi, 0)
+        return names, "deg", joint_error
+    require(kind == "balance", "Unknown geometry check")
+
+    def support_distance(f, points):
+        center, left, right = [p[:2] for p in points]
+        line = sub(right, left)
+        projection = sum(x*y for x, y in zip(line, sub(center, left))) / max(1e-12, math.hypot(*line)**2)
+        return math.dist(center, interpolate(left, right, max(0, min(1, projection))))
+    return names, "cm", support_distance
+
+
+def diagnose(req, info, bones, actor, evaluate):
+    start, end = info["interval"]
+    fps, last = info["fps"], info["last_frame"]
+    limits = req.get("thresholds", {})
+    allowed = {"speed_cm_s", "acceleration_cm_s2", "rotation_deg", "loop_cm", "loop_deg"}
+    require(isinstance(limits, dict) and set(limits) <= allowed and all(number(v) >= 0 for v in limits.values()),
+            "Invalid motion thresholds")
+    checks = []
+    watched = set(req.get("bones", req.get("feet") or [bones[0]]))
+    for c in req.get("contacts", []):
+        kind = c["kind"]
+        require(kind in ("plant", "grip", "ground"), "Expected plant, grip or ground")
+        lo = frame(c.get("start", start), start, end)
+        hi = frame(c.get("end", end), lo, end)
+        tolerance = number(c.get("tolerance_cm", 1))
+        require(tolerance >= 0 and (kind != "grip" or "target" in c), "Supply a grip target and nonnegative tolerance")
+        watched.add(c["bone"])
+        checks.append(dict(bone=c["bone"], kind=kind, lo=lo, hi=hi, tolerance=tolerance,
+                           support=trajectory(c.get("support"), last),
+                           target=trajectory(c["target"], last) if "target" in c else None))
+    geometry = []
+    available = set()
+    for spec in req.get("checks", []):
+        names, units, measure = geometry_check(spec, bones[0], last)
+        tolerance = number(spec.get("tolerance", 0))
+        require(tolerance >= 0, "Expected nonnegative tolerance")
+        lo = frame(spec.get("start", start), start, end)
+        hi = frame(spec.get("end", end), lo, end)
+        watched.update(names)
+        available.add(spec["kind"])
+        geometry.append((spec["kind"], names, units, measure, tolerance, lo, hi))
+    require(watched <= set(bones) and (len(geometry) + len(checks) + len(watched)) * (end-start+1) <= 1000000,
+            "Unknown bone or excessive validation workload")
+    findings, peaks, latest = [], {}, {}
+
+    def record(name, bone, f, value, threshold, unit, index=None):
+        value = abs(value)
+        label = f"{bone}.{name}" + (f".{index}" if index is not None else "")
+        peaks[label] = max(peaks.get(label, 0), value)
+        if value <= threshold:
+            return
+        prev = latest.get(label)
+        if prev and prev["end"] == f - 1:
+            prev.update(end=f, measured=max(prev["measured"], value))
+        else:
+            require(len(findings) < 10000, "Too many findings, narrow the interval")
+            prev = dict(check=name, bone=bone, start=f, end=f, measured=value, threshold=threshold, unit=unit)
+            if index is not None:
+                prev["geometry" if name in available else "contact"] = index
+            findings.append(prev)
+            latest[label] = prev
+        prev["severity"] = "error" if prev["measured"] > 2 * threshold else "warning"
+
+    velocity = {}
+    for f in range(start, end + 1):
+        current = {b: compose(actor(f), t) for b, t in evaluate(f, sorted(watched)).items()}
+        if f == start:
+            initial = current
+        for i, c in enumerate(checks):
+            if not c["lo"] <= f <= c["hi"]:
+                continue
+            b = c["bone"]
+            local = relative(c["support"](f), current[b])["translation"]
+            if f == c["lo"]:
+                c["anchor"] = local
+            target = c["target"](f)["translation"] if c["target"] else c["anchor"]
+            if c["kind"] == "ground":
+                z = local[2] - (target[2] if c["target"] else 0)
+                name, value = ("floating" if z > 0 else "penetration"), abs(z)
+            elif c["kind"] == "plant":
+                name, value = "slide", math.dist(local[:2], target[:2])
+            else:
+                name, value = "missed_grip", math.dist(local, target)
+            record(name, b, f, value, c["tolerance"], "cm", i)
+        for i, (kind, names, units, measure, tolerance, lo, hi) in enumerate(geometry):
+            if lo <= f <= hi:
+                error = measure(f, [current[b]["translation"] for b in names])
+                record(kind, names[1] if kind == "joint_limits" else names[0], f, error, tolerance, units, i)
+        for b, row in current.items():
+            if f > start:
+                v = [x*fps for x in sub(row["translation"], previous[b]["translation"])]
+                if "speed_cm_s" in limits:
+                    record("speed", b, f, math.hypot(*v), limits["speed_cm_s"], "cm/s")
+                if "acceleration_cm_s2" in limits and b in velocity:
+                    record("acceleration", b, f, math.dist(v, velocity[b])*fps, limits["acceleration_cm_s2"], "cm/s²")
+                if "rotation_deg" in limits:
+                    record("rotation", b, f, angle(row["rotation"], previous[b]["rotation"]), limits["rotation_deg"], "deg")
+                velocity[b] = v
+            if f == end:
+                if "loop_cm" in limits:
+                    record("loop_position", b, f, math.dist(row["translation"], initial[b]["translation"]), limits["loop_cm"], "cm")
+                if "loop_deg" in limits:
+                    record("loop_rotation", b, f, angle(row["rotation"], initial[b]["rotation"]), limits["loop_deg"], "deg")
+        previous = current
+    optional = {"self_intersection", "balance", "joint_limits", "stretch", "root_motion_consistency"}
+    return dict(findings=findings, peaks=peaks, unavailable=sorted(optional - available),
+                estimates=sorted(available - {"root_motion_consistency"}))
+
+
+
+def control_pose(hierarchy, key):
+    settings = hierarchy.find_control(key).settings
+    kind = settings.control_type.name
+    row = dict(name=str(key.name), type=kind, local=transform(hierarchy.get_local_transform(key)),
+               component=transform(hierarchy.get_global_transform(key)), parents=[])
+    for parent in hierarchy.get_parents(key):
+        weight = hierarchy.get_parent_weight(key, parent)
+        row["parents"].append(dict(name=str(parent.name), type=parent.type.name,
+                                   weights=[weight.location, weight.rotation, weight.scale]))
+    row["limits"] = [[flag.minimum, flag.maximum] for flag in settings.limit_enabled]
+    if kind in ("FLOAT", "SCALE_FLOAT", "INTEGER"):
+        convert = (hierarchy.get_int_from_control_value if kind == "INTEGER" else hierarchy.get_float_from_control_value)
+        row.update(value=convert(hierarchy.get_control_value(key)), minimum=convert(settings.minimum_value),
+                   maximum=convert(settings.maximum_value))
+    return row
+
+
 def controls(hierarchy):
-    return {"controls": [{"name": str(key.name), "type": hierarchy.find_control(key).settings.control_type.name}
-                         for key in hierarchy.get_controls()]}
+    return {"controls": [control_pose(hierarchy, key) for key in hierarchy.get_controls()]}
 
 
 def binding(ls, name):
@@ -260,6 +728,55 @@ def describe_sequence(ls, req):
     return result
 
 
+def evaluate_scene_frame(f):
+    params = u.MovieSceneSequencePlaybackParams()
+    params.set_editor_property("frame", u.FrameTime(u.FrameNumber(f), 0.0))
+    params.set_editor_property("position_type", u.MovieScenePositionType.FRAME)
+    u.LevelSequenceEditorBlueprintLibrary.set_global_position(params)
+
+
+def rig_for_binding(ls, item):
+    matches = [p.control_rig for p in u.ControlRigSequencerLibrary.get_control_rigs(ls)
+               if p.track in item.get_tracks()]
+    require(len(matches) == 1, "Expected one rig on " + item.get_name())
+    return matches[0]
+
+
+def rig_space_value(ls, item, name, f, space, value):
+    require(space in ("world", "component") and value and set(value) <= set(CHANNELS),
+            "Expected a component or world transform")
+    evaluate_scene_frame(f)
+    hierarchy = rig_for_binding(ls, item).get_hierarchy()
+    key = next(k for k in hierarchy.get_controls() if str(k.name) == name)
+    local = transform(hierarchy.get_local_transform(key))
+    current = transform(hierarchy.get_global_transform(key))
+    if space == "world":
+        objects = u.LevelSequenceEditorBlueprintLibrary.get_bound_objects(ls.get_binding_id(item))
+        require(len(objects) == 1 and isinstance(objects[0], u.Actor), "Expected one evaluated actor")
+        current = compose(transform(objects[0].get_actor_transform()), current)
+    # Derive the effective parent including rig offsets and the evaluated space.
+    require(all(abs(s) > 1e-8 for s in local["scale"]), "Singular control scale")
+    parent = dict(rotation=product(current["rotation"], inverse(local["rotation"])),
+                  scale=[a/b for a, b in zip(current["scale"], local["scale"])], translation=[0, 0, 0])
+    parent["translation"] = sub(current["translation"], compose(parent, local)["translation"])
+    target = relative(parent, {**current, **{k: checked_channel(k, v) for k, v in value.items()}})
+    if "rotation" in value:
+        r = u.Quat(*target["rotation"]).rotator()
+        target["rotation"] = [r.roll, r.pitch, r.yaw]
+    return {k: target[k] for k in value}
+
+
+def bake_binding(ls, item, world):
+    template = item.get_object_template()
+    require(isinstance(template, u.SkeletalMeshActor), "Matching requires a spawnable character")
+    mesh = template.skeletal_mesh_component.get_skeletal_mesh_asset()
+    require(mesh and ls.get_playback_end()-ls.get_playback_start() <= 3600, "Invalid mesh or excessive evaluation range")
+    clip = new_clip("/Game/__AgentPreview_" + uuid.uuid4().hex, mesh.get_editor_property("skeleton"))
+    require(u.SequencerTools.export_anim_sequence(world, ls, clip, u.AnimSeqExportOption(), item, False),
+            "Could not evaluate " + item.get_name())
+    return clip, timing(clip)
+
+
 def rig_keys(ls, item, op, world):
     library = u.ControlRigSequencerLibrary
     blueprint = load(op["rig"], u.ControlRigBlueprint)
@@ -275,7 +792,8 @@ def rig_keys(ls, item, op, world):
     for channel in sections[0].get_all_channels():
         name = re.sub(r"_\d+$", "", str(channel.get_name()))
         channels.setdefault(name, []).append(channel)
-    types = {c["name"]: c["type"] for c in controls(blueprint.hierarchy)["controls"]}
+    types = {str(k.name): blueprint.hierarchy.find_control(k).settings.control_type.name
+             for k in blueprint.hierarchy.get_controls()}
     require(op["keys"], "Missing control keys")
     for key in op["keys"]:
         name = key["control"]
@@ -283,6 +801,25 @@ def rig_keys(ls, item, op, world):
         require(kind, f"Unknown control {name}")
         f = frame(key["frame"], ls.get_playback_start(), ls.get_playback_end() - 1)
         v = key["value"]
+        matches_pose = []
+        if "match" in key:
+            require(kind == "BOOL" and isinstance(key["match"], list) and 0 < len(key["match"]) <= 32,
+                    "Supply ordered bone-to-control matches on a boolean switch")
+            clip, info = bake_binding(ls, item, world)
+            rate = ls.get_display_rate()
+            index = round((f - ls.get_playback_start()) * info["fps"] * rate.denominator / rate.numerator)
+            pose = pose_at(clip, frame(index, 0, info["last_frame"]))
+            bones = {str(b) for b in pose.get_bone_names()}
+            for pair in key["match"]:
+                require(pair["bone"] in bones, "Unknown rig bone " + pair["bone"])
+                target = component(pose, pair["bone"])
+                if "offset" in pair:
+                    target = compose(target, trajectory(pair["offset"], f)(f))
+                matches_pose.append(dict(control=pair["control"], frame=f, space="component",
+                                         value={k: target[k] for k in pair.get("channels", ["translation", "rotation"])}))
+        if key.get("space", "local") != "local":
+            require(kind in ("EULER_TRANSFORM", "TRANSFORM", "TRANSFORM_NO_SCALE"), "Expected a transform control")
+            v = rig_space_value(ls, item, name, f, key["space"], v)
         fields = {}
         if kind in ("POSITION", "SCALE", "ROTATOR", "VECTOR2D"):
             fields[""] = vector(v, 2 if kind == "VECTOR2D" else 3)
@@ -306,6 +843,8 @@ def rig_keys(ls, item, op, world):
                 channel.add_key(u.FrameNumber(f), value)
                 require(any(k.get_time().frame_number.value == f and math.isclose(k.get_value(), value, abs_tol=1e-5, rel_tol=1e-5)
                             for k in channel.get_keys()), f"Key not written for {label}")
+        if matches_pose:
+            rig_keys(ls, item, dict(op, keys=matches_pose), world)
 
 
 def sequence_edit(ls, op, world):
@@ -330,6 +869,44 @@ def sequence_edit(ls, op, world):
         item.set_name(name)
         return
     item = binding(ls, name)
+    if kind == "channel_keys":
+        tracks = item.get_tracks()
+        track = tracks[frame(op["track"], 0, len(tracks)-1)]
+        require(isinstance(track, (u.MovieScene3DTransformTrack, u.MovieSceneControlRigParameterTrack)),
+                "Expected a transform or Control Rig track")
+        sections = track.get_sections()
+        section = sections[frame(op["section"], 0, len(sections)-1)]
+        matches = [c for c in section.get_all_channels() if str(c.get_name()) == op["channel"]]
+        require(len(matches) == 1, "Missing or ambiguous channel")
+        channel = matches[0]
+        require(isinstance(op["keys"], list) and op["keys"], "Missing channel edits")
+        for spec in op["keys"]:
+            f = frame(spec["frame"], start, end-1)
+            existing = [k for k in channel.get_keys() if k.get_time().frame_number.value == f]
+            require(len(existing) <= 1, "Multiple keys at display frame")
+            if spec.get("delete"):
+                require(existing and set(spec) == {"frame", "delete"}, "Expected a single key to delete")
+                channel.remove_key(existing[0])
+                continue
+            value = spec["value"]
+            if type(value) is not bool:
+                number(value)
+            if existing:
+                key = existing[0]
+                key.set_value(value)
+            else:
+                key = channel.add_key(u.FrameNumber(f), value)
+            if "interpolation" in spec:
+                mode = {"linear": u.RichCurveInterpMode.RCIM_LINEAR, "hold": u.RichCurveInterpMode.RCIM_CONSTANT,
+                        "cubic": u.RichCurveInterpMode.RCIM_CUBIC}[spec["interpolation"]]
+                key.set_interpolation_mode(mode)
+            if "tangents" in spec:
+                arrive, leave = vector(spec["tangents"], 2)
+                key.set_interpolation_mode(u.RichCurveInterpMode.RCIM_CUBIC)
+                key.set_tangent_mode(u.RichCurveTangentMode.RCTM_BREAK)
+                key.set_arrive_tangent(arrive)
+                key.set_leave_tangent(leave)
+        return
     if kind == "control_keys":
         rig_keys(ls, item, op, world)
         return
@@ -377,7 +954,117 @@ def sequence_edit(ls, op, world):
                         channels[i * 3 + axis].add_key(f, value)
 
 
-def sequencer(req):
+def preview_scene(ls, req, directory):
+    editor = u.LevelSequenceEditorBlueprintLibrary
+    result = describe_sequence(ls, req)
+    world = u.get_editor_subsystem(u.UnrealEditorSubsystem).get_editor_world()
+    bakes = {}
+    # Bound components can keep the previous tick's bone buffer. Evaluate each
+    # skeletal binding through Sequencer's exporter into a transient clip.
+    for item in ls.get_bindings():
+        template = item.get_object_template()
+        if not isinstance(template, u.SkeletalMeshActor):
+            continue
+        bakes[item.get_name()] = bake_binding(ls, item, world)
+    require(editor.open_level_sequence(ls), "Cannot evaluate this Level Sequence")
+    rigs = []
+    for binding_name, names in req.get("controls", {}).items():
+        item = binding(ls, binding_name)
+        rig = rig_for_binding(ls, item)
+        hierarchy = rig.get_hierarchy()
+        keys = {str(k.name): k for k in hierarchy.get_controls()}
+        require(names and set(names) <= set(keys), "Unknown or empty rig control selection")
+        rigs.append((binding_name, rig, hierarchy, [keys[n] for n in names]))
+    result.update(samples=[], images=[], mode="diagnostic", unavailable=["materials", "lighting", "collision", "video"])
+    poses = []
+    for f in frames(req, ls.get_playback_end()-1):
+        evaluate_scene_frame(f)
+        # A second call at the same time forces evaluation before reading bound components.
+        evaluate_scene_frame(f)
+        actors = {}
+        lines = []
+        for item in ls.get_bindings():
+            objects = editor.get_bound_objects(ls.get_binding_id(item))
+            for obj in objects:
+                if not isinstance(obj, u.Actor):
+                    continue
+                label = item.get_name()
+                row = actors[label] = dict(transform=transform(obj.get_actor_transform()))
+                if isinstance(obj, u.CameraActor):
+                    row["fov"] = obj.get_editor_property("camera_component").get_editor_property("field_of_view")
+                for sk in obj.get_components_by_class(u.SkeletalMeshComponent):
+                    if not sk.get_skeletal_mesh_asset():
+                        continue
+                    names = [str(sk.get_bone_name(i)) for i in range(sk.get_num_bones())]
+                    if label in bakes:
+                        clip, info = bakes[label]
+                        index = round((f - result["start"]) * info["fps"] / result["fps"])
+                        pose = pose_at(clip, frame(index, 0, info["last_frame"]))
+                        space = transform(sk.get_world_transform())
+                        bones = {n: compose(space, component(pose, n)) for n in names}
+                    else:
+                        bones = {n: transform(sk.get_socket_transform(n)) for n in names}
+                    row["bones"] = {n: bones[n] for n in req.get("bones", names) if n in bones}
+                    for n in names:
+                        parent = str(sk.get_parent_bone(n))
+                        if parent in bones:
+                            lines.append((bones[n]["translation"], bones[parent]["translation"]))
+                if "bones" not in row and "fov" not in row:
+                    p = row["transform"]["translation"]
+                    for axis in range(3):
+                        lines.append((p, [v + (10 if i == axis else 0) for i, v in enumerate(p)]))
+        for label, rig, hierarchy, keys in rigs:
+            require(label in actors, "Missing rig actor at frame " + str(f))
+            rows = actors[label]["controls"] = {}
+            for key in keys:
+                row = control_pose(hierarchy, key)
+                if row["type"] == "BOOL":
+                    row["value"] = u.ControlRigSequencerLibrary.get_local_control_rig_bool(
+                        ls, rig, key.name, u.FrameNumber(f))
+                row["world"] = compose(actors[label]["transform"], row["component"])
+                rows[row["name"]] = row
+        camera = req.get("camera", result["active_camera"].get(f))
+        result["samples"].append(dict(frame=f, camera=camera, actors=actors))
+        if req.get("capture"):
+            require(camera in actors and "fov" in actors[camera], "Camera binding not evaluated at frame " + str(f))
+            poses.append(project_scene(actors[camera], lines))
+            path = directory / f"scene_{f:06d}.png"
+            save_rgb(path, poses[-1], 640, 360)
+            result["images"].append(str(path))
+    if len(poses) > 1:
+        width = min(4, len(poses))
+        sheet = bytearray(width*640*360*3*math.ceil(len(poses)/width))
+        for i, pixels in enumerate(poses):
+            for row in range(360):
+                offset = ((i//width*360 + row)*width + i%width)*1920
+                sheet[offset:offset+1920] = pixels[row*1920:(row+1)*1920]
+        path = directory / "contact_sheet.png"
+        save_rgb(path, sheet, width*640, math.ceil(len(poses)/width)*360)
+        result["images"].append(str(path))
+    return result
+
+
+def project_scene(camera, lines):
+    pixels = bytearray(bytes((17, 25, 39)) * 640 * 360)
+    focal = 320 / math.tan(math.radians(camera["fov"])/2)
+    def project(p):
+        x, y, z = relative(camera["transform"], dict(IDENTITY, translation=p))["translation"]
+        if x > 1:
+            return (320 + focal*y/x, 180 - focal*z/x)
+    for start, end in lines:
+        a, b = project(start), project(end)
+        if a is None or b is None:
+            continue
+        count = min(2048, max(1, math.ceil(math.dist(a, b))))
+        for i in range(count+1):
+            x, y = map(round, interpolate(a, b, i/count))
+            if 0 <= x < 640 and 0 <= y < 360:
+                offset = (640*y + x)*3
+                pixels[offset:offset+3] = bytes((95, 220, 205))
+    return pixels
+
+
+def sequencer(req, directory):
     action = req["action"]
     if action == "sequence_inspect":
         return describe_sequence(load(req["asset"], u.LevelSequence), req)
@@ -385,6 +1072,11 @@ def sequencer(req):
         require(re.fullmatch(r"(/\w+){2,}", req["level"]), "Use a long level package name")
         require(u.get_editor_subsystem(u.LevelEditorSubsystem).load_level(req["level"]), "Cannot open worker map")
     world = u.get_editor_subsystem(u.UnrealEditorSubsystem).get_editor_world()
+    if action == "sequence_preview":
+        ls = load(req["asset"], u.LevelSequence)
+        for op in req.get("operations", []):
+            sequence_edit(ls, op, world)
+        return preview_scene(ls, req, directory)
     if action == "animation_bake_control_rig":
         ls = load(req["sequence"], u.LevelSequence)
         item = binding(ls, req["binding"])
@@ -409,14 +1101,21 @@ def sequencer(req):
     return describe_sequence(ls, req)
 
 
-def skeleton_frames(clip, indices, directory, view):
-    """Render a fixed-scale orthographic pose comparison without requiring an RHI."""
+def save_rgb(path, pixels, width, height):
     import struct
     import zlib
 
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
+    stride = width*3
+    data = b"".join(b"\x00" + pixels[i:i + stride] for i in range(0, len(pixels), stride))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
+
+
+def skeleton_frames(clip, indices, directory, view):
+    """Render a fixed-scale orthographic pose comparison without requiring an RHI."""
     bones = hierarchy(clip.get_path_name().split(".")[0])["bones"]
     horizontal, vertical = {"front": (1, 2), "side": (0, 2), "top": (0, 1)}[view]
     poses = []
@@ -449,10 +1148,8 @@ def skeleton_frames(clip, indices, directory, view):
                 dot(round(x0 + (x - x0) * i / steps), round(y0 + (y - y0) * i / steps), 1, color)
         for x, y in joints:
             dot(x, y, 2, bytes((240, 244, 250)))
-        data = b"".join(b"\x00" + pixels[i:i + 1536] for i in range(0, len(pixels), 1536))
         path = directory / f"pose_{f:06d}.png"
-        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 512, 8, 2, 0, 0, 0))
-                         + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
+        save_rgb(path, pixels, 512, 512)
         paths.append(str(path))
     return paths
 
@@ -477,9 +1174,327 @@ def capture(clip, req, directory):
     return dict(mode="skeleton", frames=indices, images=paths, view=view)
 
 
+def find_clips(req):
+    source = load(req["asset"], (u.AnimSequence, u.Skeleton))
+    sk = source if isinstance(source, u.Skeleton) else source.get_skeleton()
+    root = str(sk.get_reference_pose().get_bone_names()[0])
+    candidates = req.get("candidates")
+    if candidates is None:
+        folder = req["folder"]
+        require(re.fullmatch(r"(/\w+)+", folder), "Specify a content folder")
+        registry = u.AssetRegistryHelpers.get_asset_registry()
+        registry.scan_paths_synchronous([folder])
+        candidates = sorted(str(a.package_name) for a in registry.get_assets_by_path(folder, recursive=True)
+                            if str(a.asset_class_path.asset_name) == "AnimSequence")
+    require(isinstance(candidates, list) and len(candidates) <= 128, "Narrow search to 128 sequences")
+    ranges = req.get("ranges", {})
+    for k, bounds in ranges.items():
+        low, high = vector(bounds, 2)
+        require(k in ("duration", "travel_cm", "speed_cm_s", "turn_deg") and low <= high, "Invalid clip range")
+    matches = []
+    for path in candidates:
+        clip = load(path, u.AnimSequence)
+        if clip.get_skeleton() != sk:
+            continue
+        info = timing(clip)
+        if not info["duration"]:
+            continue
+        a, b = [component(pose_at(clip, f), root) for f in (0, info["last_frame"])]
+        travel = math.dist(a["translation"], b["translation"])
+        row = dict(asset=path, duration=info["duration"], travel_cm=travel, speed_cm_s=travel/info["duration"],
+                   turn_deg=angle(a["rotation"], b["rotation"]))
+        if all(lo <= row[k] <= hi for k, (lo, hi) in ranges.items()):
+            matches.append(row)
+    return dict(matches=matches, scanned=len(candidates))
+
+
+def mirrored_delta(value, source, target):
+    # Reflect the local reference-relative offset across Y (symmetric skeletons).
+    delta = relative(source, value)
+    delta["translation"][1] *= -1
+    for i in (0, 2):
+        delta["rotation"][i] *= -1
+    return compose(target, delta)
+
+
+def rig_info(rig):
+    ctrl = u.IKRigController.get_controller(rig)
+    chains = {}
+    for chain in ctrl.get_retarget_chains():
+        name = str(chain.get_editor_property("chain_name"))
+        chains[name] = dict(start=str(ctrl.get_retarget_chain_start_bone(name)),
+                            end=str(ctrl.get_retarget_chain_end_bone(name)),
+                            goal=str(ctrl.get_retarget_chain_goal(name)))
+    goals = [str(g.get_editor_property("goal_name")) for g in ctrl.get_all_goals()]
+    return dict(asset=rig.get_path_name().split(".")[0], root=str(ctrl.get_retarget_root()), chains=chains, goals=goals)
+
+
+def retarget_info(ctrl):
+    result = {}
+    for label, side in (("source", u.RetargetSourceOrTarget.SOURCE), ("target", u.RetargetSourceOrTarget.TARGET)):
+        rig = ctrl.get_ik_rig(side)
+        require(rig, "Missing " + label + " IK rig")
+        result[label] = dict(rig_info(rig), pose=str(ctrl.get_current_retarget_pose_name(side)),
+                             root_offset=xyz(ctrl.get_root_offset_in_retarget_pose(side)))
+    mapping = {name: str(ctrl.get_source_chain(name)) for name in result["target"]["chains"]}
+    return dict(result, mapping=mapping, unmapped=[k for k, v in mapping.items() if v not in result["source"]["chains"]])
+
+
+def ik_asset(req):
+    require(hasattr(u, "IKRigController"), "Enable the IK Rig plugin")
+    if req["action"] == "animation_ik_create":
+        if req["kind"] == "rig":
+            asset = create(req["asset"], u.IKRigDefinition, u.IKRigDefinitionFactory())
+        else:
+            require(req["kind"] == "retargeter", "Expected rig or retargeter")
+            asset = create(req["asset"], u.IKRetargeter, u.IKRetargetFactory())
+    else:
+        asset = load(req["asset"], (u.IKRigDefinition, u.IKRetargeter))
+    ops = [] if req["action"] == "animation_ik_inspect" else req["operations"]
+    if isinstance(asset, u.IKRigDefinition):
+        ctrl = u.IKRigController.get_controller(asset)
+        for op in ops:
+            kind = op["op"]
+            if kind == "mesh":
+                require(ctrl.set_skeletal_mesh(load(op["mesh"], u.SkeletalMesh)), "Incompatible mesh")
+            elif kind == "root":
+                require(ctrl.set_retarget_root(op["bone"]), "Invalid retarget root")
+            elif kind == "goal":
+                require(str(ctrl.add_new_goal(op["name"], op["bone"])) == op["name"], "Cannot add goal")
+            elif kind == "chain":
+                name = op["name"]
+                require(str(ctrl.add_retarget_chain(name, op["start"], op["end"], op.get("goal", "None"))) == name,
+                        "Cannot add chain")
+            elif kind == "remove_chain":
+                require(ctrl.remove_retarget_chain(op["name"]), "Unknown chain")
+            else:
+                raise ValueError("Invalid IK Rig operation")
+        require(ctrl.get_skeletal_mesh(), "IK Rig requires a mesh")
+        return rig_info(asset)
+    ctrl = u.IKRetargeterController.get_controller(asset)
+    for op in ops:
+        if op["op"] == "map":
+            require(ctrl.set_source_chain(op["source"], op["target"]), "Invalid chain mapping")
+            continue
+        side = {"source": u.RetargetSourceOrTarget.SOURCE, "target": u.RetargetSourceOrTarget.TARGET}[op["side"]]
+        if op["op"] == "rig":
+            ctrl.set_ik_rig(side, load(op["asset"], u.IKRigDefinition))
+        elif op["op"] == "pose":
+            if op.get("create"):
+                require(str(ctrl.create_retarget_pose(op["name"], side)) == op["name"], "Cannot create pose")
+            require(ctrl.set_current_retarget_pose(op["name"], side), "Invalid pose")
+            if "root_offset" in op:
+                ctrl.set_root_offset_in_retarget_pose(u.Vector(*vector(op["root_offset"])), side)
+            for bone, q in op.get("rotations", {}).items():
+                ctrl.set_rotation_offset_for_retarget_pose_bone(bone, u.Quat(*checked_channel("rotation", q)), side)
+        else:
+            raise ValueError("Invalid retargeter operation")
+    return retarget_info(ctrl)
+
+
+def retarget_clip(source, spec):
+    require("-UAssetMotionWorker=" in u.SystemLibrary.get_command_line(), "Retargeting requires an isolated editor")
+    rtg = load(spec["asset"], u.IKRetargeter)
+    ctrl = u.IKRetargeterController.get_controller(rtg)
+    info = retarget_info(ctrl)
+    missing = [c for c in spec.get("required_chains", []) if c not in info["mapping"] or c in info["unmapped"]]
+    require(not missing, "Missing mapped chains: " + ", ".join(missing))
+    require(len(info["mapping"]) > len(info["unmapped"]), "No mapped chains")
+    src = load(spec["source_mesh"], u.SkeletalMesh)
+    dst = load(spec["target_mesh"], u.SkeletalMesh)
+    require(source.get_skeleton() == src.get_editor_property("skeleton"), "Incompatible source skeleton")
+    # Keep the temporary duplicate unique. The publication path serializes only the new extracted clip.
+    prefix = "TMP_" + uuid.uuid4().hex + "_"
+    outputs = u.IKRetargetBatchOperation.duplicate_and_retarget(
+        [u.AssetRegistryHelpers.create_asset_data(source)], src, dst, rtg, "", "", prefix, "", False)
+    require(len(outputs) == 1, "Retarget bake failed")
+    baked = outputs[0].get_asset()
+    require(isinstance(baked, u.AnimSequence) and baked.get_name().startswith(prefix) and
+            baked.get_skeleton() == dst.get_editor_property("skeleton") and
+            abs(baked.get_play_length() - source.get_play_length()) < 1e-4, "Invalid retargeted clip")
+    return baked
+
+
+
+def derive(req):
+    source = load(req["source"], u.AnimSequence)
+    if "retarget" in req:
+        source = retarget_clip(source, req["retarget"])
+    sk = source.get_skeleton()
+    ref = sk.get_reference_pose()
+    names = [str(n) for n in ref.get_bone_names()]
+    root = names[0]
+    info = timing(source)
+    lo = frame(req.get("start", 0), 0, info["last_frame"] - 1)
+    hi = frame(req.get("end", info["last_frame"]), lo + 1, info["last_frame"])
+    layers = []
+    tracks = set(info["tracks"]) | {root}
+    for spec in req.get("layers", []):
+        other = load(spec["clip"], u.AnimSequence)
+        require(other.get_skeleton() == sk, "Incompatible layer skeleton")
+        weight = number(spec.get("weight", 1))
+        require(0 <= weight <= 1, "Weight must be in [0,1]")
+        mapping = {}
+        for bone in spec["bones"]:
+            src = bone
+            if spec.get("mirror"):
+                src = re.sub(r"_([lr])$", lambda m: "_r" if m[1] == "l" else "_l", bone)
+            require(src in names and bone in names and bone not in mapping, "Invalid layer mask")
+            mapping[bone] = src
+        require(mapping, "Empty layer mask")
+        tracks.update(mapping)
+        layers.append((other, timing(other)["last_frame"], mapping, weight, spec.get("mirror", False)))
+    require(tracks <= set(names) and len(layers) <= 16 and (hi-lo+1)*len(tracks) <= 300000, "Invalid or excessive tracks")
+    stride, rate = number(req.get("stride", 1)), number(req.get("rate", 1))
+    require(stride >= 0 and rate > 0, "Invalid stride or rate")
+    values = {bone: [] for bone in sorted(tracks)}
+    reference = {b: transform(ref.get_bone_pose(b)) for b in names}
+    for f in range(lo, hi + 1):
+        pose = pose_at(source, f)
+        row = {bone: transform(pose.get_bone_pose(bone)) for bone in values}
+        for other, last, mapping, weight, mirror in layers:
+            if not weight:
+                continue
+            overlay = pose_at(other, round(last*(f-lo)/(hi-lo)))
+            for bone, src in mapping.items():
+                target = transform(overlay.get_bone_pose(src))
+                if mirror:
+                    target = mirrored_delta(target, reference[src], reference[bone])
+                row[bone] = {k: interpolate(row[bone][k], target[k], weight, k == "rotation") for k in CHANNELS}
+        if f == lo:
+            origin = dict(row[root])
+        row[root]["translation"] = interpolate(origin["translation"], row[root]["translation"], stride)
+        if req.get("in_place"):
+            row[root] = origin
+        for bone in values:
+            values[bone].append(row[bone])
+    clip = new_clip(req["asset"], sk)
+    ctrl = clip.controller
+    ctrl.open_bracket("Extract bone motion", False)
+    try:
+        ctrl.set_frame_rate(source.data_model_interface.get_frame_rate(), False)
+        ctrl.set_number_of_frames(u.FrameNumber(hi-lo), False)
+        for bone, rows in values.items():
+            write_samples(clip, bone, rows)
+    finally:
+        ctrl.close_bracket(False)
+    clip.set_editor_property("rate_scale", rate)
+    if req.get("additive"):
+        require(req["additive"] in ("mesh", "local"), "Expected local or mesh additive type")
+        kind = u.AdditiveAnimationType.AAT_ROTATION_OFFSET_MESH_SPACE if req["additive"] == "mesh" else u.AdditiveAnimationType.AAT_LOCAL_SPACE_BASE
+        clip.set_editor_property("additive_anim_type", kind)
+        clip.set_editor_property("ref_pose_type", u.AdditiveBasePoseType.ABPT_REF_POSE)
+    settings = req.get("root_motion", {})
+    require(set(settings) <= {"enabled", "force_lock", "normalized", "lock"}, "Unknown root setting")
+    for key, prop in (("enabled", "enable_root_motion"), ("force_lock", "force_root_lock"),
+                      ("normalized", "use_normalized_root_motion_scale")):
+        if key in settings:
+            require(type(settings[key]) is bool, "Expected root motion flag")
+            clip.set_editor_property(prop, settings[key])
+    if "lock" in settings:
+        clip.set_editor_property("root_motion_root_lock", {"reference": u.RootMotionRootLock.REF_POSE,
+                                 "first": u.RootMotionRootLock.ANIM_FIRST_FRAME, "zero": u.RootMotionRootLock.ZERO}[settings["lock"]])
+    return dict(timing(clip), source=req["source"], source_frames=[lo, hi], bone_tracks_only=True)
+
+
+
+def draft_worker(request, directory):
+    """Own one transient edit history. Only the normal publish path can write a package."""
+    import os
+    import time
+    clip = load(request["asset"], u.AnimSequence)
+    history = []
+    number_of_frames = timing(clip)["last_frame"] + 1
+    revision = 0
+
+    def reply(token, **fields):
+        data = dict(draft_id=directory.name, draft_revision=revision, worker_pid=os.getpid(), **fields)
+        temp = directory / "reply.tmp"
+        temp.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
+        temp.replace(directory / (token + ".reply"))
+
+    def restore(snapshot):
+        for bone, values in snapshot.items():
+            if values is not None:
+                write_samples(clip, bone, values)
+            elif clip.data_model_interface.is_valid_bone_track_name(bone):
+                require(clip.controller.remove_bone_track(bone, False), "Cannot undo added track")
+
+    if request.get("mesh"):
+        mesh = load(request["mesh"], u.SkeletalMesh)
+        require(mesh.get_editor_property("skeleton") == clip.get_skeleton(), "Incompatible mesh")
+    if request.get("rig"):
+        rig = load(request["rig"], u.ControlRigBlueprint)
+    reply("open", ok=True, result=dict(timing(clip), **(controls(rig.hierarchy) if request.get("rig") else {})))
+    deadline = time.monotonic() + 300
+    inbox = directory / "command.json"
+    while time.monotonic() < deadline:
+        if not inbox.exists():
+            time.sleep(.04)
+            continue
+        cmd = json.loads(inbox.read_text(encoding="utf-8"))
+        inbox.unlink()
+        token = cmd["token"]
+        require(re.fullmatch("[0-9a-f]{32}", token), "Invalid draft command ID")
+        deadline = time.monotonic() + 300
+        try:
+            require(cmd["draft_revision"] == revision, "Draft revision conflict")
+            op = cmd["op"]
+            if op == "discard":
+                reply(token, ok=True)
+                break
+            if op == "edit":
+                edits = cmd["edits"]
+                require(isinstance(edits, list) and edits and len(history) < 32, "Invalid edits or undo limit reached")
+                names = {e["bone"] for e in edits}
+                if any(e["op"] == "ik" for e in edits):
+                    parents = parent_map(clip)
+                    for e in edits:
+                        if e["op"] == "ik":
+                            joint = parents[e["bone"]]
+                            names.update((joint, parents[joint]))
+                require((sum(len(s) for s in history) + len(names)) * number_of_frames <= 300000, "Draft history too large")
+                require(names <= {str(b) for b in clip.get_skeleton().get_reference_pose().get_bone_names()}, "Unknown draft bone")
+                snapshot = {b: ([transform(pose_at(clip, f).get_bone_pose(b)) for f in range(number_of_frames)]
+                                if clip.data_model_interface.is_valid_bone_track_name(b) else None) for b in names}
+                try:
+                    output = author(dict(action="animation_set_bone_keys", asset=request["asset"], edits=edits,
+                                         actor=request.get("actor")))
+                except Exception:
+                    restore(snapshot)
+                    raise
+                history.append(snapshot)
+                revision += 1
+            elif op == "undo":
+                require(history, "Nothing to undo")
+                restore(history[-1])
+                history.pop()
+                revision += 1
+                output = timing(clip)
+            elif op in ("preview", "validate"):
+                output = sample(clip, dict(cmd, action="animation_" + op, actor=request.get("actor")))
+            elif op == "capture":
+                output = capture(clip, cmd, directory)
+            else:
+                raise ValueError("Invalid draft operation")
+            reply(token, ok=True, result=output)
+        except Exception as error:
+            reply(token, ok=False, error=str(error))
+    return dict(closed=True)
+
+
+
 def run(req, directory):
     action = req["action"] = req["action"].removeprefix("stage_")
     path = req["asset"]
+    if action == "animation_draft_worker":
+        return draft_worker(req, directory)
+    if action in ("animation_ik_inspect", "animation_ik_create", "animation_ik_apply"):
+        return ik_asset(req)
+    if action == "animation_derive_sequence":
+        return derive(req)
+    if action == "animation_find_clips":
+        return find_clips(req)
     if action == "animation_inspect_skeleton":
         return hierarchy(path)
     if action in ("animation_create_sequence", "animation_set_bone_keys"):
@@ -490,8 +1505,8 @@ def run(req, directory):
         return capture(load(path, u.AnimSequence), req, directory)
     if action == "animation_inspect_controls":
         return controls(load(path, u.ControlRigBlueprint).hierarchy)
-    if action in ("sequence_create", "sequence_apply", "sequence_inspect", "animation_bake_control_rig"):
-        return sequencer(req)
+    if action in ("sequence_create", "sequence_apply", "sequence_inspect", "animation_bake_control_rig", "sequence_preview"):
+        return sequencer(req, directory)
     raise ValueError("Unknown motion action")
 
 

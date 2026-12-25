@@ -8,6 +8,14 @@ static UObject* CreateReflectedAsset(const FString& Package, const FJson& Reques
     UPackage* Outer = CreatePackage(*Package);
     const FName Name(*FPackageName::GetLongPackageAssetName(Package));
     const EObjectFlags Flags = RF_Public | RF_Standalone | RF_Transactional;
+    if (Class->IsChildOf(UBlendSpace::StaticClass()))
+    {
+        Require(BlendDimensions(Class) > 0, TEXT("Unsupported Blend Space class"));
+        const auto Operations = Array(Request, TEXT("operations"), true);
+        Require(!Operations.IsEmpty() && String(AsObject(Operations[0]), TEXT("op")) == TEXT("set_blend_space"),
+            TEXT("Start with set_blend_space including skeleton, axes and samples"));
+        return NewObject<UBlendSpace>(Outer, Class, Name, Flags);
+    }
     if (Class == UAnimMontage::StaticClass())
     {
         const FJson Options = Object(Request, TEXT("montage"));
@@ -80,20 +88,46 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         if (USkeletalMesh* Mesh = Cast<USkeletalMesh>(Asset)) { DescribeSkeletalMesh(Mesh, Response); }
         if (UTexture2D* Texture = Cast<UTexture2D>(Asset)) { DescribeTexture(Texture, Response); }
         if (UAnimSequence* Sequence = Cast<UAnimSequence>(Asset)) { DescribeSequence(Sequence, Response); }
+        if (UBlendSpace* Space = Cast<UBlendSpace>(Asset)) { DescribeBlendSpace(Space, Request, Response); }
+        if (UAnimSequenceBase* Clip = Cast<UAnimSequenceBase>(Asset)) { DescribeNotifies(Clip, Response); }
         if (UAnimMontage* Montage = Cast<UAnimMontage>(Asset))
         {
             FJson Description = MakeShared<FJsonObject>();
             Description->SetStringField(TEXT("skeleton"), GetPathNameSafe(Montage->GetSkeleton()));
             Description->SetBoolField(TEXT("root_motion"), Montage->HasRootMotion());
             Description->SetNumberField(TEXT("length"), Montage->GetPlayLength());
+            TArray<TSharedPtr<FJsonValue>> Sections;
+            for (const FCompositeSection& Section : Montage->CompositeSections)
+            {
+                FJson Entry = MakeShared<FJsonObject>();
+                Entry->SetStringField(TEXT("name"), Section.SectionName.ToString());
+                Entry->SetNumberField(TEXT("time"), Section.GetTime());
+                Entry->SetStringField(TEXT("next"), Section.NextSectionName.ToString());
+                Sections.Add(JsonValue(Entry));
+            }
+            Description->SetArrayField(TEXT("sections"), Sections);
+            Description->SetNumberField(TEXT("blend_in"), Montage->BlendIn.GetBlendTime());
+            Description->SetNumberField(TEXT("blend_out"), Montage->BlendOut.GetBlendTime());
             TArray<TSharedPtr<FJsonValue>> Tracks;
             for (const FSlotAnimationTrack& Track : Montage->SlotAnimTracks)
             {
                 FJson Slot = MakeShared<FJsonObject>();
                 Slot->SetStringField(TEXT("slot"), Track.SlotName.ToString());
-                TArray<TSharedPtr<FJsonValue>> Segments;
+                TArray<TSharedPtr<FJsonValue>> Segments, Details;
                 for (const FAnimSegment& Segment : Track.AnimTrack.AnimSegments)
-                { Segments.Add(MakeShared<FJsonValueString>(GetPathNameSafe(Segment.GetAnimReference()))); }
+                {
+                    Segments.Add(MakeShared<FJsonValueString>(GetPathNameSafe(Segment.GetAnimReference())));
+                    FJson Entry = MakeShared<FJsonObject>();
+                    Entry->SetStringField(TEXT("clip"), Segment.GetAnimReference() ?
+                        Segment.GetAnimReference()->GetOutermost()->GetName() : FString());
+                    Entry->SetNumberField(TEXT("position"), Segment.StartPos);
+                    Entry->SetNumberField(TEXT("start"), Segment.AnimStartTime);
+                    Entry->SetNumberField(TEXT("end"), Segment.AnimEndTime);
+                    Entry->SetNumberField(TEXT("rate"), Segment.AnimPlayRate);
+                    Entry->SetNumberField(TEXT("loops"), Segment.LoopingCount);
+                    Details.Add(JsonValue(Entry));
+                }
+                Slot->SetArrayField(TEXT("segments"), Details);
                 Slot->SetArrayField(TEXT("sequences"), Segments);
                 Tracks.Add(JsonValue(Slot));
             }
@@ -169,6 +203,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             EditOwnedObject(Asset, Op);
             EditedOwnedObjects = true;
         }
+        else if (Kind == TEXT("set_blend_space")) { SetBlendSpace(Cast<UBlendSpace>(Asset), Op); }
         else if (!EditAnimation(Asset, Op, Response)) { EditAssetProperty(Asset, Op); }
     }
     Response->RemoveField(TEXT("operation_index"));

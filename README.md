@@ -28,7 +28,7 @@ removed. Struct field types and defaults can also be edited. These edits preview
 changes to saved consumers and require the preview revision map when publishing
 a change across several packages.
 
-On Win64, [protocol 37](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
+On Win64, [protocol 38](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
 supports static and skeletal FBX import, PNG texture import, mesh measurements and material
 slot editing. Skeletal meshes can share a skeleton or generate one, with optional physics bodies.
 For [HUD textures](docs/protocol.md#textures), use `"kind":"ui"` with
@@ -92,13 +92,15 @@ Project content plugins use their Unreal mount names. For example, list Blueprin
 
 ### Use an open editor on Win64
 
-With protocol 37, start Unreal Editor with `-UAssetAgentLive` or set
+With protocol 38, start Unreal Editor with `-UAssetAgentLive` or set
 `LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini`
 and restart Unreal. The same MCP calls now inspect Blueprint graphs and components
 in memory and can publish imports, level edits, maintenance, Control Rig and
 other asset changes while the editor stays open. Use the [motion tools](docs/protocol.md#animation-and-sequencer)
 to create clips from sparse poses, key rigs, bake animations, edit Sequencer cameras
-and review PNG previews. Use a single
+and review PNG previews. [Protocol 38](docs/protocol.md#motion-editing-in-protocol-38)
+also supports animation drafts, IK, retargeting, contact checks and disposable PIE playback.
+Use a single
 editor in a trusted local workspace. Save unsaved work on the target before editing.
 See [live editor behavior and limitations](docs/protocol.md#working-with-unreal-editor-open-on-win64).
 
@@ -257,7 +259,7 @@ type descriptors, component selectors and dependent Blueprint checks.
 
 Suggested instruction for your coding agents:
 
-> Use UAsset Agent to edit normal, Animation, Widget, Function Library and Lyra experience Blueprints. Read blueprint_protocol first.
+> Use UAsset Agent to edit normal, const, Animation, Widget, Function Library and Lyra experience Blueprints. Read blueprint_protocol first.
 > Inspect the asset and use its revision. Construct one batch, dry-run it, inspect
 > compiler diagnostics, then apply it. Use node aliases inside the batch and GUIDs
 > for existing nodes. Never hex-edit .uasset files. Report gameplay behavior that

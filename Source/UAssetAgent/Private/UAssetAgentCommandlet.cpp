@@ -114,9 +114,14 @@
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimBlueprintGeneratedClass.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimStateMachineTypes.h"
 #include "Animation/Skeleton.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/BlendSpace.h"
+#include "Animation/AnimNotifies/AnimNotify.h"
+#include "Animation/AnimNotifies/AnimNotifyState.h"
+#include "AnimationBlueprintLibrary.h"
 #include "Factories/AnimMontageFactory.h"
 #include "Animation/AnimCurveCompressionCodec_UniformIndexable.h"
 #include "Animation/AnimCurveCompressionSettings.h"
@@ -125,6 +130,17 @@
 #include "AnimationModifier.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "AnimGraphNode_Base.h"
+#include "AnimGraphNode_SequencePlayer.h"
+#include "AnimGraphNode_StateMachine.h"
+#include "AnimationStateMachineGraph.h"
+#include "AnimStateEntryNode.h"
+#include "AnimStateNode.h"
+#include "AnimStateTransitionNode.h"
+#include "AnimGraphNode_BlendSpacePlayer.h"
+#include "AnimGraphNode_SaveCachedPose.h"
+#include "AnimGraphNode_UseCachedPose.h"
+#include "AnimGraphNode_Slot.h"
+#include "AnimGraphNode_TwoWayBlend.h"
 #include "AnimGraphNode_LayeredBoneBlend.h"
 #include "AnimationGraphSchema.h"
 #include "WidgetBlueprint.h"
@@ -146,6 +162,7 @@
 #include "Factories/FbxImportUI.h"
 #include "Factories/FbxStaticMeshImportData.h"
 #include "Factories/FbxSkeletalMeshImportData.h"
+#include "Factories/FbxAnimSequenceImportData.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "SkinnedAssetCompiler.h"
 #include "Factories/TextureFactory.h"
@@ -155,6 +172,11 @@
 #include "StaticMeshCompiler.h"
 #include "StaticMeshResources.h"
 #include "Editor.h"
+#include "PlayInEditorDataTypes.h"
+#include "Settings/LevelEditorPlaySettings.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/SphereComponent.h"
+#include "Animation/MorphTarget.h"
 #include "PackageTools.h"
 #include "Containers/Ticker.h"
 #include "Misc/CommandLine.h"
@@ -544,6 +566,12 @@ static FJson DescribeNode(UEdGraphNode* Node)
     J->SetNumberField(TEXT("y"), Node->NodePosY);
     J->SetStringField(TEXT("comment"), Node->NodeComment);
     if (UAnimGraphNode_Base* Anim = Cast<UAnimGraphNode_Base>(Node)) { DescribeAnimNode(Anim, J); }
+    if (auto* Machine = Cast<UAnimGraphNode_StateMachine>(Node))
+    { J->SetStringField(TEXT("bound_graph"), GetPathNameSafe(Machine->EditorStateMachineGraph.Get())); }
+    if (auto* State = Cast<UAnimStateNodeBase>(Node))
+    { J->SetStringField(TEXT("bound_graph"), GetPathNameSafe(State->GetBoundGraph())); }
+    if (auto* Transition = Cast<UAnimStateTransitionNode>(Node))
+    { J->SetNumberField(TEXT("blend_seconds"), Transition->CrossfadeDuration); }
     if (UK2Node_ComponentBoundEvent* Bound = Cast<UK2Node_ComponentBoundEvent>(Node))
     {
         J->SetStringField(TEXT("widget"), Bound->ComponentPropertyName.ToString());
@@ -705,6 +733,7 @@ static FJson DescribeBlueprint(UBlueprint* BP, const FJson& Request)
     J->SetStringField(TEXT("asset"), BP->GetOutermost()->GetName());
     J->SetStringField(TEXT("parent_class"), BP->ParentClass ? BP->ParentClass->GetPathName() : FString());
     J->SetStringField(TEXT("kind"), BlueprintKind(BP));
+    J->SetStringField(TEXT("blueprint_type"), StaticEnum<EBlueprintType>()->GetNameStringByValue(BP->BlueprintType));
     J->SetStringField(TEXT("asset_class"), BP->GetClass()->GetPathName());
     if (BP->BlueprintType == BPTYPE_FunctionLibrary && BP->GeneratedClass && !Filter.IsSet())
     {
@@ -788,6 +817,23 @@ static FJson DescribeBlueprint(UBlueprint* BP, const FJson& Request)
         G->SetStringField(TEXT("path"), Graph->GetPathName());
         G->SetStringField(TEXT("class"), Graph->GetClass()->GetPathName());
         G->SetStringField(TEXT("schema"), Graph->GetSchema() ? Graph->GetSchema()->GetClass()->GetPathName() : FString());
+        TArray<UK2Node_FunctionEntry*> Entries;
+        Graph->GetNodesOfClass(Entries);
+        if (Entries.Num() == 1)
+        {
+            TArray<TSharedPtr<FJsonValue>> Locals;
+            for (const FBPVariableDescription& Local : Entries[0]->LocalVariables)
+            {
+                FJson Item = MakeShared<FJsonObject>();
+                Item->SetStringField(TEXT("name"), Local.VarName.ToString());
+                Item->SetObjectField(TEXT("type"), DescribeType(Local.VarType));
+                Item->SetStringField(TEXT("default"), Local.DefaultValue);
+                Locals.Add(JsonValue(Item));
+            }
+            G->SetArrayField(TEXT("locals"), Locals);
+            if (const UFunction* Fn = BP->GeneratedClass ? BP->GeneratedClass->FindFunctionByName(Graph->GetFName()) : nullptr)
+            { G->SetBoolField(TEXT("const"), Fn->HasAnyFunctionFlags(FUNC_Const)); }
+        }
         TArray<TSharedPtr<FJsonValue>> Nodes;
         TArray<TSharedPtr<FJsonValue>> Events;
         int32 NodeCount = 0;
@@ -1384,6 +1430,72 @@ public:
         }
         UEdGraph* G = Graph(Op);
         const UEdGraphSchema_K2* Schema = CastChecked<UEdGraphSchema_K2>(G->GetSchema());
+        if (Kind == TEXT("add_state") || Kind == TEXT("add_transition"))
+        {
+            auto* Machine = Cast<UAnimGraphNode_StateMachine>(Node(G, String(Op, TEXT("machine"))));
+            Require(Machine && Machine->EditorStateMachineGraph, TEXT("Expected a state machine node"));
+            UAnimationStateMachineGraph* States = Machine->EditorStateMachineGraph;
+            const FString Name = String(Op, TEXT("name"));
+            ValidName(Name);
+            TArray<UEdGraph*> Existing;
+            BP->GetAllGraphs(Existing);
+            for (const auto* Sub : Existing)
+            { Require(Sub->GetFName() != FName(*Name), TEXT("Graph name already in use: ") + Name); }
+            const bool AddState = Kind == TEXT("add_state");
+            UAnimStateNodeBase* NewNode = AddState ?
+                static_cast<UAnimStateNodeBase*>(NewObject<UAnimStateNode>(States, NAME_None, RF_Transactional)) :
+                NewObject<UAnimStateTransitionNode>(States, NAME_None, RF_Transactional);
+            States->Modify();
+            States->AddNode(NewNode, false, false);
+            NewNode->CreateNewGuid();
+            NewNode->PostPlacedNewNode();
+            NewNode->AllocateDefaultPins();
+            NewNode->NodePosX = Integer(Op, TEXT("x"));
+            NewNode->NodePosY = Integer(Op, TEXT("y"));
+            UEdGraph* Bound = NewNode->GetBoundGraph();
+            Require(Bound && Bound->Nodes.Num() == 1, TEXT("Expected one state or transition result node"));
+            FBlueprintEditorUtils::RenameGraph(Bound, Name);
+            Require(Bound->GetName() == Name, TEXT("Unable to name state or rule graph"));
+            if (AddState)
+            {
+                auto* Entry = States->EntryNode.Get();
+                Require(Entry && Entry->Pins.Num() == 1, TEXT("Missing state machine entry"));
+                if (Entry->Pins[0]->LinkedTo.IsEmpty() || Boolean(Op, TEXT("entry"), false))
+                {
+                    Require(States->GetSchema()->TryCreateConnection(Entry->Pins[0], NewNode->GetInputPin()),
+                        TEXT("Unable to set entry state"));
+                }
+            }
+            else
+            {
+                auto* From = Cast<UAnimStateNode>(Node(States, String(Op, TEXT("from_state"))));
+                auto* To = Cast<UAnimStateNode>(Node(States, String(Op, TEXT("to_state"))));
+                Require(From && To && From != To, TEXT("Supply two different states in this machine"));
+                auto* Link = CastChecked<UAnimStateTransitionNode>(NewNode);
+                if (Op->HasField(TEXT("blend_seconds")))
+                {
+                    double Seconds = 0;
+                    Require(Op->TryGetNumberField(TEXT("blend_seconds"), Seconds) && Seconds >= 0 && Seconds <= 60,
+                        TEXT("Invalid transition blend time"));
+                    Link->CrossfadeDuration = float(Seconds);
+                }
+                Link->CreateConnections(From, To);
+            }
+            Remember(String(Op, TEXT("id")), NewNode);
+            if (Op->HasField(TEXT("result_id"))) { Remember(String(Op, TEXT("result_id")), Bound->Nodes[0]); }
+            FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+            return;
+        }
+        if (Kind == TEXT("add_local_variable"))
+        {
+            Require(BP->FunctionGraphs.Contains(G), TEXT("Locals require a function graph"));
+            const FString Name = String(Op, TEXT("name"));
+            AvailableName(BP, Name);
+            Require(!FBlueprintEditorUtils::FindLocalVariable(BP, G, FName(*Name)) &&
+                FBlueprintEditorUtils::AddLocalVariable(BP, G, FName(*Name), PinType(Object(Op, TEXT("type"))),
+                    String(Op, TEXT("default"), FString(), false)), TEXT("Cannot add local variable"));
+            return;
+        }
         if (Kind == TEXT("edit_custom_event"))
         {
             UK2Node_CustomEvent* Event = Cast<UK2Node_CustomEvent>(Node(G, String(Op, TEXT("node"))));
@@ -1434,9 +1546,19 @@ public:
             else if (Type == TEXT("get") || Type == TEXT("set"))
             {
                 FName Name(*String(Op, TEXT("variable")));
-                Require(BP->SkeletonGeneratedClass && FindFProperty<FProperty>(BP->SkeletonGeneratedClass, Name), TEXT("Variable not found"));
                 UK2Node_Variable* V = Type == TEXT("get") ? static_cast<UK2Node_Variable*>(NewObject<UK2Node_VariableGet>(G)) : NewObject<UK2Node_VariableSet>(G);
-                V->VariableReference.SetSelfMember(Name);
+                if (Boolean(Op, TEXT("local")))
+                {
+                    Require(BP->FunctionGraphs.Contains(G), TEXT("Locals require a function graph"));
+                    const auto* Local = FBlueprintEditorUtils::FindLocalVariable(BP, G, Name);
+                    Require(Local != nullptr, TEXT("Local variable not found"));
+                    V->VariableReference.SetLocalMember(Name, G->GetName(), Local->VarGuid);
+                }
+                else
+                {
+                    Require(BP->SkeletonGeneratedClass && FindFProperty<FProperty>(BP->SkeletonGeneratedClass, Name), TEXT("Variable not found"));
+                    V->VariableReference.SetSelfMember(Name);
+                }
                 N = V;
             }
             else if (Type == TEXT("custom_event"))
@@ -1485,6 +1607,12 @@ public:
                 N->CreateNewGuid();
                 N->PostPlacedNewNode();
                 N->AllocateDefaultPins();
+                if (Type == TEXT("state_machine") && Op->HasField(TEXT("name")))
+                {
+                    const FString Name = String(Op, TEXT("name"));
+                    AvailableName(BP, Name);
+                    N->OnRenameNode(Name);
+                }
             }
             if (Type == TEXT("select") && Op->HasField(TEXT("index_type")))
             {
@@ -1645,6 +1773,7 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
 #include "UAssetAgentRig.inl"
 #include "UAssetAgentDiff.inl"
 #include "UAssetAgentAnimations.inl"
+#include "UAssetAgentBlendSpaces.inl"
 #include "UAssetAgentInputBindings.inl"
 #include "UAssetAgentDataTables.inl"
 static void DescribeTypeDefinition(UObject* Asset, const FJson& Response);
@@ -1709,7 +1838,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 #include "UAssetAgentCapture.inl"
 #include "UAssetAgentMotion.inl"
 
-static constexpr int32 ProtocolVersion = 37;
+static constexpr int32 ProtocolVersion = 38;
 
 static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString(), const FString& Directory = FString())
 {
@@ -1729,7 +1858,8 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         MotionAction(Request, Response, Directory);
         return;
     }
-    if (Action == TEXT("import_static_mesh") || Action == TEXT("import_skeletal_mesh") || Action == TEXT("import_texture"))
+    if (Action == TEXT("import_static_mesh") || Action == TEXT("import_skeletal_mesh") ||
+        Action == TEXT("import_animation") || Action == TEXT("import_texture"))
     { ImportAction(Action, Request, Response); return; }
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
@@ -1927,9 +2057,13 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
     const FString KindOfBlueprint = BlueprintKind(BP);
     const bool ItemDefinition = KindOfBlueprint == TEXT("item_definition");
     const bool DefaultsOnly = ItemDefinition || KindOfBlueprint == TEXT("experience");
-    Require(DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((IsStandardClassBlueprint(BP) || BP->GetClass() == UAnimBlueprint::StaticClass() ||
+    const bool ConstClass = KindOfBlueprint == TEXT("const");
+    Require(ConstClass || DefaultsOnly || Library || (BP->GetClass() == UBlueprint::StaticClass() && (BP->BlueprintType == BPTYPE_Interface || BP->BlueprintType == BPTYPE_MacroLibrary)) || ((IsStandardClassBlueprint(BP) || BP->GetClass() == UAnimBlueprint::StaticClass() ||
         IsSupportedWidgetBlueprint(BP)) && BP->BlueprintType == BPTYPE_Normal),
-        TEXT("Unsupported Blueprint subclass or type"));
+        TEXT("Unsupported Blueprint subclass or type: ") + StaticEnum<EBlueprintType>()->GetNameStringByValue(BP->BlueprintType) +
+        TEXT(", asset class ") + BP->GetClass()->GetPathName() + TEXT(", parent class ") + GetPathNameSafe(BP->ParentClass));
+    if (ConstClass && Action == TEXT("apply"))
+    { Require(Request->HasField(TEXT("expected_revision")), TEXT("Const Blueprint edits require expected_revision")); }
     if (Action == TEXT("components"))
     {
         Require(!Library, TEXT("Function libraries have no component templates"));
@@ -2006,6 +2140,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         const FString Kind = String(Op, TEXT("op"));
         const bool Owned = IsOwnedObjectOperation(Kind);
         const bool FragmentEdit = ItemDefinition && Kind == TEXT("set_fragment_property");
+        Require(!ConstClass || Kind != TEXT("reparent"), TEXT("Keep the parent of a const Blueprint"));
         Require(!DefaultsOnly || Owned || FragmentEdit || Kind == TEXT("set_default"), TEXT("This Blueprint supports class defaults and owned subobjects"));
         if (Owned || DefaultsOnly) { DefaultObjectOperations.Add(I); }
         else { Editor.Apply(Op); }
@@ -2058,7 +2193,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         Response->SetObjectField(TEXT("blueprint"), DescribeBlueprint(BP, Request));
         Response->SetStringField(TEXT("previous_revision"), Before);
     }
-    bool DryRun = Boolean(Request, TEXT("dry_run"), DefaultsOnly || !DefaultObjectOperations.IsEmpty());
+    bool DryRun = Boolean(Request, TEXT("dry_run"), ConstClass || DefaultsOnly || !DefaultObjectOperations.IsEmpty());
     Response->SetBoolField(TEXT("dry_run"), DryRun);
     if (DryRun) { return; }
     // Detect a file changed by another process while this commandlet was compiling.
@@ -2097,6 +2232,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
     Response->SetBoolField(TEXT("saved"), true);
     Response->SetStringField(TEXT("revision"), Revision(Filename));
 }
+#include "UAssetAgentPlayback.inl"
 #include "UAssetAgentLive.inl"
 } // namespace UAssetAgent
 
@@ -2147,7 +2283,8 @@ int32 UUAssetAgentCommandlet::Main(const FString& Params)
         {
             const FString Operation = Staging ? Action.Mid(6) : Action;
             Require(Operation == TEXT("sequence_create") || Operation == TEXT("sequence_apply") ||
-                Operation == TEXT("animation_bake_control_rig") || Operation == TEXT("animation_capture_frames"),
+                Operation == TEXT("animation_bake_control_rig") || Operation == TEXT("animation_capture_frames") ||
+                Operation == TEXT("sequence_preview") || Operation == TEXT("animation_derive_sequence"),
                 TEXT("Not an editor worker operation"));
         }
         Execute(Request, Response, Staging ? FPaths::GetPath(RequestFile) / TEXT("Staged") : FString(), FPaths::GetPath(RequestFile));

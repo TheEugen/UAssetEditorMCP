@@ -61,7 +61,7 @@ def compare_blueprints(left, right, redirects):
         graphs = {}
         for graph in data["graphs"]:
             path = graph["path"]
-            graphs[path] = {key: graph[key] for key in ("class", "schema")}
+            graphs[path] = {key: graph[key] for key in ("class", "schema", "locals", "const") if key in graph}
             for node in graph["nodes"]:
                 pins = {}
                 for pin in node["pins"]:

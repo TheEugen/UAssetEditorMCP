@@ -1,5 +1,48 @@
 static UK2Node* NewGraphNode(UBlueprint* BP, UEdGraph* Graph, const FString& Kind, const FJson& Op)
 {
+    if (Kind == TEXT("state_machine") || Kind == TEXT("sequence_player") || Kind == TEXT("blend_space_player") || Kind == TEXT("slot") ||
+        Kind == TEXT("two_way_blend") || Kind == TEXT("save_cached_pose") || Kind == TEXT("use_cached_pose"))
+    {
+        UAnimBlueprint* Anim = Cast<UAnimBlueprint>(BP);
+        Require(Anim && Graph->GetSchema()->IsA<UAnimationGraphSchema>(), TEXT("Expected an animation pose graph"));
+        if (Kind == TEXT("state_machine")) { return NewObject<UAnimGraphNode_StateMachine>(Graph); }
+        if (Kind == TEXT("two_way_blend")) { return NewObject<UAnimGraphNode_TwoWayBlend>(Graph); }
+        if (Kind == TEXT("slot"))
+        {
+            const FName Slot(*String(Op, TEXT("slot")));
+            Require(Anim->TargetSkeleton && Anim->TargetSkeleton->ContainsSlotName(Slot), TEXT("Unregistered montage slot"));
+            auto* Node = NewObject<UAnimGraphNode_Slot>(Graph);
+            Node->Node.SlotName = Slot;
+            return Node;
+        }
+        if (Kind == TEXT("save_cached_pose") || Kind == TEXT("use_cached_pose"))
+        {
+            const FString Name = String(Op, TEXT("cache"));
+            TArray<UAnimGraphNode_SaveCachedPose*> Caches;
+            FBlueprintEditorUtils::GetAllNodesOfClass(BP, Caches);
+            auto** Found = Caches.FindByPredicate([&](auto* N) { return Name.Equals(N->CacheName, ESearchCase::IgnoreCase); });
+            if (Kind == TEXT("save_cached_pose"))
+            {
+                Require(!Found && BP->FunctionGraphs.Contains(Graph), TEXT("Expected unique pose cache in a top-level graph"));
+                auto* Node = NewObject<UAnimGraphNode_SaveCachedPose>(Graph);
+                Node->CacheName = Name;
+                return Node;
+            }
+            Require(Found != nullptr, TEXT("Pose cache not found"));
+            auto* Node = NewObject<UAnimGraphNode_UseCachedPose>(Graph);
+            Node->SaveCachedPoseNode = *Found;
+            return Node;
+        }
+        const bool Sequence = Kind == TEXT("sequence_player");
+        UAnimationAsset* Asset = Cast<UAnimationAsset>(LoadExactAsset(String(Op, TEXT("asset"))));
+        Require(Asset && Anim->TargetSkeleton && Asset->GetSkeleton() == Anim->TargetSkeleton &&
+            (Sequence ? Asset->IsA<UAnimSequence>() : Asset->IsA<UBlendSpace>()), TEXT("Incompatible animation player asset"));
+        UAnimGraphNode_AssetPlayerBase* Player = Sequence ?
+            static_cast<UAnimGraphNode_AssetPlayerBase*>(NewObject<UAnimGraphNode_SequencePlayer>(Graph)) :
+            NewObject<UAnimGraphNode_BlendSpacePlayer>(Graph);
+        Player->SetAnimationAsset(Asset);
+        return Player;
+    }
     if (Kind == TEXT("retarget_pose_from_mesh"))
     {
         Require(BP->IsA<UAnimBlueprint>() && Graph->GetSchema()->IsA<UAnimationGraphSchema>(),

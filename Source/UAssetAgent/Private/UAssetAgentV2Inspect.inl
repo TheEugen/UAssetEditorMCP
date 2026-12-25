@@ -45,6 +45,7 @@ static FString BlueprintKind(const UBlueprint* BP)
             if (Parent->GetPathName() == TEXT("/Script/LyraGame.LyraInventoryItemDefinition")) { return TEXT("item_definition"); }
             if (Parent->GetPathName() == TEXT("/Script/LyraGame.LyraExperienceDefinition")) { return TEXT("experience"); }
         }
+        return TEXT("const");
     }
     if (BP->BlueprintType == BPTYPE_Interface) { return TEXT("interface"); }
     if (BP->BlueprintType == BPTYPE_MacroLibrary) { return TEXT("macro_library"); }

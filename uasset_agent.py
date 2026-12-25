@@ -5,6 +5,7 @@ from __future__ import annotations
 from blueprint_diff import compare_blueprints
 
 import argparse
+import base64
 from contextlib import contextmanager
 import json
 import math
@@ -16,17 +17,17 @@ import sys
 import time
 import uuid
 
-VERSION = "2.4.0"
-PROTOCOL_VERSION = 37
+VERSION = "2.5.0"
+PROTOCOL_VERSION = 38
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
-MOTION_READ = {"animation_inspect_skeleton", "animation_inspect_controls", "animation_preview",
+MOTION_READ = {"animation_ik_inspect", "animation_pie", "sequence_preview", "animation_find_clips", "animation_inspect_skeleton", "animation_inspect_controls", "animation_preview",
                "animation_validate", "animation_capture_frames", "sequence_inspect"}
-MOTION_WRITE = {"animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
+MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_sequence", "animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
                 "sequence_create", "sequence_apply"}
 LIVE_BATCH = MOTION_WRITE | {"asset_apply", "asset_create", "material_apply", "material_create", "level_apply", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
-                             "import_static_mesh", "import_skeletal_mesh", "import_texture"}
+                             "import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
 DISK_QUERIES = frozenset(MOTION_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
                           "find_path", "diff", "asset_inspect", "material_inspect", "level_inspect", "compile"})
 
@@ -51,7 +52,7 @@ def is_project_package_path(path, *, allow_root=False):
             and not any(c in "\\:*?\"<>|' ,.&!~@#" or ord(c) < 32 for c in path))
 
 
-IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_texture"}
+IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
 MESH_FLAGS = ("convert_scene", "force_front_x", "auto_collision", "nanite", "lightmap_uvs")
 NORMAL_METHODS = ("import", "compute", "import_tangents")
 TEXTURE_KINDS = ("color", "normal", "masks", "ui")
@@ -59,11 +60,12 @@ TEXTURE_KINDS = ("color", "normal", "masks", "ui")
 
 def validate_import(request):
     skeletal = request["action"] == "import_skeletal_mesh"
-    mesh = skeletal or request["action"] == "import_static_mesh"
+    animation = request["action"] == "import_animation"
+    mesh = skeletal or animation or request["action"] == "import_static_mesh"
     source = request.get("source")
     suffix = ".fbx" if mesh else ".png"
     if not isinstance(source, str) or not source.lower().endswith(suffix) or "\0" in source:
-        raise AgentError("source must be a " + suffix + " file under a configured import root")
+        raise AgentError("Invalid source or wrong file extension. Expected " + suffix)
     if "source_sha256" in request:
         digest = request["source_sha256"]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
@@ -76,6 +78,18 @@ def validate_import(request):
     single, multiple = "expected_revision" in request, "expected_revisions" in request
     if (single and multiple) or request.get("replace", False) != (single or multiple):
         raise AgentError("Replacement requires replace:true and exactly one revision or revision map")
+    if animation:
+        if type(request.get("sample_rate", 0)) is not int or not 0 <= request.get("sample_rate", 0) <= 240:
+            raise AgentError("Use sample_rate 0 (automatic) or 1 to 240 fps")
+        if "start_frame" in request or "end_frame" in request:
+            a, b = request.get("start_frame"), request.get("end_frame")
+            if type(a) is not int or type(b) is not int or not 0 <= a < b <= a + 36000:
+                raise AgentError("Supply start_frame and end_frame spanning 1 to 36000 frames")
+        if not is_project_package_path(request.get("skeleton")) or not is_project_package_path(request.get("asset")):
+            raise AgentError("Animation import requires a project skeleton and destination asset")
+        if multiple or {"combine_meshes", "materials", "options", "create_physics_asset", "lods", "lod_screen_sizes"} & request.keys():
+            raise AgentError("Animation import accepts one take and no mesh options")
+        return
     if not mesh:
         if "lods" in request or "lod_screen_sizes" in request:
             raise AgentError("LOD options require a static mesh")
@@ -102,10 +116,10 @@ def validate_import(request):
         ) or any(a <= b for a, b in zip(sizes, sizes[1:])):
             raise AgentError("lod_screen_sizes requires lods: from_file and 1-8 strictly decreasing numbers in [0, 1]")
     options = request.get("options", {})
-    flags = ("convert_scene", "force_front_x") if skeletal else MESH_FLAGS
+    flags = ("convert_scene", "force_front_x", "morph_targets") if skeletal else MESH_FLAGS
     if not isinstance(options, dict) or set(options).difference(flags, ("uniform_scale", "normals")):
         raise AgentError("Invalid mesh options")
-    if any(key in options and not isinstance(options[key], bool) for key in MESH_FLAGS):
+    if any(key in options and not isinstance(options[key], bool) for key in flags):
         raise AgentError("Mesh flags must be booleans")
     scale = options.get("uniform_scale", 1)
     if type(scale) not in (int, float) or not 1.17549436e-38 <= scale <= 3.40282346e38:
@@ -210,7 +224,9 @@ def validate_request(request):
         raise AgentError("Motion writes require a project asset path")
     if action in MOTION_READ and not isinstance(request.get("asset"), str):
         raise AgentError("Motion queries require an asset path")
-    if action in {"sequence_apply", "animation_set_bone_keys"} and "expected_revision" not in request:
+    if action == "animation_pie" and request.get("disposable") is not True:
+        raise AgentError("PIE playback needs a disposable project and disposable:true")
+    if action in {"sequence_apply", "animation_set_bone_keys", "animation_ik_apply"} and "expected_revision" not in request:
         raise AgentError("Inspect first for expected_revision")
     if action in IMPORT_ACTIONS:
         validate_import(request)
@@ -503,7 +519,104 @@ class Client:
         self.timeout, self.lock_timeout = timeout, lock_timeout
         self.saved = self.project.parent / "Saved/UAssetAgent"
 
+        self.draft = None
+
+    @staticmethod
+    def _send_draft(directory, command):
+        token = uuid.uuid4().hex
+        temp = directory / "command.tmp"
+        temp.write_text(json.dumps(dict(command, token=token), allow_nan=False), encoding="utf-8")
+        temp.replace(directory / "command.json")
+        return token
+
+    def close_draft(self, *, discarded=False):
+        draft, self.draft = self.draft, None
+        if not draft or draft["process"].poll() is not None:
+            return
+        process = draft["process"]
+        try:
+            if not discarded:
+                self._send_draft(draft["directory"], dict(op="discard", draft_revision=draft["revision"]))
+            process.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=10)
+
+    def draft_command(self, command):
+        op = command.get("op")
+        allowed = {"open": {"asset", "expected_revision", "actor", "mesh", "rig"},
+                   "edit": {"edits"}, "undo": set(), "discard": set(), "commit": {"dry_run"},
+                   "preview": {"frames", "bones"}, "capture": {"frames", "view", "inline"},
+                   "validate": {"frames", "bones", "feet", "contacts", "thresholds", "checks", "start", "end"}}
+        if not isinstance(op, str) or op not in allowed:
+            raise AgentError("Unknown draft operation")
+        extra = set(command) - {"action", "op"} - allowed[op]
+        if op != "open":
+            extra -= {"draft_id", "draft_revision"}
+        if extra:
+            raise AgentError(f"Unexpected fields for draft {op}: {', '.join(sorted(extra))}")
+        if type(command.get("dry_run", True)) is not bool:
+            raise AgentError("dry_run must be a boolean")
+        if self.draft and self.draft["process"].poll() is not None:
+            self.draft = None
+        if op == "open":
+            if self.draft:
+                raise AgentError("Commit or discard the current draft first")
+            base = {k: command[k] for k in ("asset", "expected_revision", "actor") if k in command}
+            validate_request(dict(base, action="animation_set_bone_keys"))
+            request = dict(base, action="animation_draft_worker", dry_run=True)
+            for key in ("mesh", "rig"):
+                if key in command:
+                    request[key] = command[key]
+            with project_lock(self.saved / "project.lock", self.lock_timeout):
+                proc, directory = self._commandlet(request)
+            self.draft = dict(process=proc, directory=directory, base=base, revision=0, edits=[])
+            token = "open"
+        else:
+            if not self.draft or command.get("draft_id") != self.draft["directory"].name:
+                raise AgentError("Unknown or expired draft")
+            d = self.draft
+            directory, proc = d["directory"], d["process"]
+            if type(command.get("draft_revision")) is not int or command["draft_revision"] != d["revision"]:
+                raise AgentError("Draft revision conflict")
+            if op == "commit":
+                if not d["edits"]:
+                    raise AgentError("Nothing to commit")
+                publish = dict(d["base"], action="animation_set_bone_keys",
+                               edits=[e for group in d["edits"] for e in group], dry_run=command.get("dry_run", True))
+                result = self.execute(publish)
+                result.update(draft_id=directory.name, draft_revision=d["revision"])
+                if result.get("saved"):
+                    self.close_draft()
+                return result
+            token = self._send_draft(directory, command)
+        reply = directory / (token + ".reply")
+        deadline = time.monotonic() + self.timeout
+        while not reply.is_file():
+            if proc.poll() is not None or time.monotonic() >= deadline:
+                self.close_draft()
+                failure = directory / "response.json"
+                error = read_json(failure.read_text(encoding="utf-8-sig")).get("error") if failure.exists() else None
+                raise AgentError(f"{error or 'Draft worker unavailable'}. Logs: {directory}")
+            time.sleep(.04)
+        result = read_json(reply.read_text(encoding="utf-8"))
+        result.update(logs=str(directory), saved=False)
+        if result["ok"]:
+            self.draft["revision"] = result["draft_revision"]
+            if op == "edit":
+                self.draft["edits"].append(command["edits"])
+            elif op == "undo":
+                self.draft["edits"].pop()
+            elif op == "discard":
+                self.close_draft(discarded=True)
+        return result
+
     def execute(self, request):
+        if isinstance(request, dict) and request.get("action") == "animation_draft":
+            if len(json.dumps(request, allow_nan=False).encode("utf-8")) > MAX_REQUEST_BYTES:
+                raise AgentError("Request exceeds 4 MiB")
+            return self.draft_command(request)
         validate_request(request)
         with project_lock(self.saved / "project.lock", self.lock_timeout):
             action = request["action"]
@@ -513,7 +626,7 @@ class Client:
             if inbox:
                 response = self._live(request, inbox)
             else:
-                if action not in DISK_QUERIES:
+                if action not in DISK_QUERIES or action == "animation_pie":
                     require_editor_closed(self.project)
                 response = self._commandlet(request)
             if action == "asset_apply" and response["ok"] and response.get("saved") and any(
@@ -608,12 +721,20 @@ class Client:
         rig_keys = action in {"sequence_create", "sequence_apply"} and any(
             isinstance(op, dict) and op.get("op") == "control_keys" for op in request.get("operations", []))
         bind_level = action in {"sequence_create", "sequence_apply"} and request.get("level")
-        if rig_keys or bind_level or action == "animation_bake_control_rig":
+        retarget = action == "animation_derive_sequence" and request.get("retarget")
+        if rig_keys or bind_level or retarget or action in {"animation_bake_control_rig", "sequence_preview", "animation_pie"}:
             command[2:5] = [f"-UAssetMotionWorker={run_dir.name}", "-RenderOffscreen",
                             "-NoCompile", "-NoCompileEditor", "-NoLiveCoding", "-NoHotReloadFromIDE",
                             "-NoEditorAnalytics", "-NoAssetRegistryCache"]
+            if action == "animation_pie":
+                command.insert(2, "/Engine/Maps/Entry")
+                command.extend(["-UAssetAgentPlayback", "-NoAutoSave", "-NoSound", "-NoSteam"])
         try:
             with (run_dir / "process.log").open("wb") as output:
+                if action == "animation_draft_worker":
+                    return subprocess.Popen(command, cwd=self.project.parent, stdin=subprocess.DEVNULL,
+                                            stdout=output, stderr=subprocess.STDOUT,
+                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0), run_dir
                 result = subprocess.run(command, cwd=self.project.parent, stdout=output,
                                         stderr=subprocess.STDOUT, timeout=self.timeout,
                                         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
@@ -706,12 +827,16 @@ def tool_definitions():
     mesh_options.update(uniform_scale={"type": "number", "minimum": 1.17549436e-38, "maximum": 3.40282346e38, "default": 1},
                         normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
     specs = [
+        ("blueprint_import_animation", "Import animation from a single-take FBX on an existing project skeleton, without importing a mesh.",
+         dict(import_fields, asset=asset, skeleton=asset, start_frame={"type": "integer"}, end_frame={"type": "integer"},
+              sample_rate={"type": "integer", "minimum": 0, "maximum": 240}), ["source", "asset", "skeleton"]),
         ("blueprint_import_skeletal_mesh", "Import one skinned FBX to a mesh package. Reuse a compatible skeleton or generate one, optionally create physics bodies. Preview before saving.",
          {**import_fields, "asset": asset, "skeleton": asset,
           "create_physics_asset": {"type": "boolean", "default": False},
           "materials": {"type": "object", "additionalProperties": {"type": "string"}},
           "options": {"type": "object", "additionalProperties": False,
-                      "properties": {k: mesh_options[k] for k in ("uniform_scale", "normals", "convert_scene", "force_front_x")}}},
+                      "properties": {**{k: mesh_options[k] for k in ("uniform_scale", "normals", "convert_scene", "force_front_x")},
+                                     "morph_targets": {"type": "boolean", "default": False}}}},
          ["source", "asset"]),
         ("blueprint_import_static_mesh", "Import FBX static meshes. Preview bounds, slots, UVs and collision before saving. Supply revisions to replace.",
          {**import_fields, "destination": {"type": "string", "description": "Project package folder"},
@@ -744,8 +869,8 @@ def tool_definitions():
         ("blueprint_diff", "Compare two Blueprint packages or MCP backups. Includes K2 nodes by GUID, variables, class defaults, components, pins, links, Control Rig model graphs and initial hierarchy transforms.",
          {"a": {"type": "string"}, "b": {"type": "string"}, "normalize_paths": {"type": "object", "additionalProperties": {"type": "string"}}}, ["a", "b"]),
         ("blueprint_asset_inspect", "Inspect a saved non-Blueprint asset, including mesh dimensions, LOD triangles and screen sizes, collision, material slots, texture settings, editable properties and revision.",
-         {"asset": asset}, ["asset"]),
-        ("blueprint_asset_apply", "Use regenerate_lods on a static or skeletal mesh with triangle_percentages such as [50,25] and optional lod_screen_sizes including LOD 0. Set material slots by name or index. Edit enums, structs, properties, array entries, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
+         {"asset": asset, "sample_points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}}, ["asset"]),
+        ("blueprint_asset_apply", "Edit Blend Spaces, Aim Offsets, montage sections, notify events, mesh LODs, material slots, enums, structs, properties, arrays, Enhanced Input bindings and owned subobjects. Defaults to a dry run. Read blueprint_protocol for operations.",
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
           "expected_revisions": {"type": "object", "description": "Enum/struct saves with consumers require the revisions map returned by preview.", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
@@ -825,19 +950,44 @@ def tool_definitions():
     objects = {"type": "array", "items": {"type": "object"}}
     write = {"asset": asset, "dry_run": {"type": "boolean", "default": True}}
     update = dict(write, expected_revision={"type": "string", "pattern": "^[0-9a-f]{40}$"})
-    sample = dict(asset=asset, frames=frames, bones=names)
+    trajectory = {"oneOf": [{"type": "object"}, objects]}
+    sample = dict(asset=asset, frames=frames, bones=names, actor=trajectory)
     specs.extend([
+        ("animation_ik_inspect", "Read IK Rig chains and goals or Retargeter chain mappings and poses.", dict(asset=asset), ["asset"]),
+        ("animation_ik_create", "Create an IK Rig or IK Retargeter in a new package.",
+         dict(write, kind={"enum": ["rig", "retargeter"]}, operations=objects), ["asset", "kind", "operations"]),
+        ("animation_ik_apply", "Edit IK Rig chains and goals or Retargeter mappings and poses.",
+         dict(update, operations=objects), ["asset", "expected_revision", "operations"]),
+        ("animation_pie", "Run fixed-step PIE playback in a disposable Win64 project with its editor closed. Sample the actor, notifies, and optional simulated sphere.",
+         dict(asset=asset, mesh=asset, disposable={"const": True}, steps=integer, fps=integer,
+              machine={"type": "string"}, prop={"type": "object"}), ["asset", "mesh", "disposable"]),
+        ("sequence_preview", "Evaluate a sequence in an isolated editor at display frames. Optionally preview unsaved operations. Returns transforms, poses and active camera.",
+         dict(asset=asset, frames=frames, operations=objects, bones=names, level=asset, capture={"type": "boolean"},
+              inline={"type": "boolean"}, camera={"type": "string"},
+              controls={"type": "object", "additionalProperties": names}), ["asset", "frames"]),
+        ("animation_draft", "Open one isolated saved clip with asset and expected_revision. Send draft_id and draft_revision for later operations. Commit previews unless dry_run is false.",
+         dict(update, op={"enum": ["open", "edit", "preview", "validate", "capture", "undo", "commit", "discard"]},
+              draft_id={"type": "string"}, draft_revision=integer, frames=frames, bones=names, actor=trajectory,
+              mesh=asset, rig=asset, edits=objects, contacts=objects, checks=objects, thresholds={"type": "object"},
+              feet=names, start=integer, end=integer, view={"type": "string"}, inline={"type": "boolean"}), ["op"]),
         ("animation_inspect_skeleton", "Read bone hierarchy and reference transforms of a skeleton, mesh or clip.", {"asset": asset}, ["asset"]),
-        ("animation_inspect_controls", "List Control Rig control names and types.", {"asset": asset}, ["asset"]),
+        ("animation_inspect_controls", "Inspect rig controls, transforms, parent weights and enabled limits.", {"asset": asset}, ["asset"]),
+        ("animation_find_clips", "Filter clips sharing the skeleton of asset by duration, travel, speed and turn. Supply candidates or a bounded folder.",
+         dict(asset=asset, candidates=names, folder={"type": "string"}, ranges={"type": "object"}), ["asset"]),
+        ("animation_derive_sequence", "Extract a new bone animation, blend masked layers, mirror gestures or make it in-place. Source remains unchanged.",
+         dict(write, source=asset, start=integer, end=integer, layers=objects, stride={"type": "number"},
+              rate={"type": "number"}, in_place={"type": "boolean"}, additive={"enum": ["local", "mesh"]},
+              root_motion={"type": "object"}, retarget={"type": "object"}), ["asset", "source"]),
         ("animation_create_sequence", "Author a skeletal clip from sparse local bone tracks. Read blueprint_protocol for keys.",
          dict(write, skeleton=asset, fps=integer, duration={"type": "number"}, tracks=objects), ["asset", "skeleton", "fps", "duration", "tracks"]),
-        ("animation_set_bone_keys", "Replace named bone tracks while preserving other tracks.",
-         dict(update, tracks=objects), ["asset", "expected_revision", "tracks"]),
-        ("animation_preview", "Scrub the saved animation at display frames and read local and component-space transforms.", sample, ["asset", "frames"]),
-        ("animation_validate", "Report invalid tracks, timing, root displacement and planted foot drift over a frame interval.",
-         dict(sample, feet=names, start=integer, end=integer), ["asset"]),
-        ("animation_capture_frames", "Render diagnostic PNGs of the CPU-skinned mesh or a projected skeleton. Returns absolute paths.",
-         dict(asset=asset, frames=frames, mesh=asset, view={"type": "string", "enum": ["front", "side", "top"]}), ["asset", "frames"]),
+        ("animation_set_bone_keys", "Replace entire tracks or use edits for selected channels and frames. See blueprint_protocol.",
+         dict(update, tracks=objects, edits=objects, actor=trajectory), ["asset", "expected_revision"]),
+        ("animation_preview", "Scrub local, component and world transforms using an optional actor trajectory.", sample, ["asset", "frames"]),
+        ("animation_validate", "Check contacts against moving supports and targets, loop seams, drift, speed and rotation.",
+         dict(sample, feet=names, start=integer, end=integer, contacts=objects, checks=objects, thresholds={"type": "object"}), ["asset"]),
+        ("animation_capture_frames", "Render CPU mesh or skeleton PNGs. Set inline to return MCP images.",
+         dict(asset=asset, frames=frames, mesh=asset, inline={"type": "boolean"},
+              view={"type": "string", "enum": ["front", "side", "top"]}), ["asset", "frames"]),
         ("animation_bake_control_rig", "Evaluate a Sequencer rig binding and bake its poses into a new clip.",
          dict(write, sequence=asset, binding={"type": "string"}, skeleton=asset, level=asset), ["asset", "sequence", "binding", "skeleton"]),
         ("sequence_create", "Create a Level Sequence with display rate, exclusive end, bindings, cuts and keyed tracks.",
@@ -903,6 +1053,20 @@ def dispatch_rpc(message, client):
             else:
                 response = client.execute(dict(args, action=name.removeprefix("blueprint_")))
                 result = {"content": [{"type": "text", "text": json.dumps(response, ensure_ascii=False)}], "isError": not response["ok"]}
+                capture = name in ("animation_capture_frames", "sequence_preview") or (name == "animation_draft" and args.get("op") == "capture")
+                if capture and args.get("inline") is True and response["ok"]:
+                    directory = Path(response["logs"]).resolve()
+                    budget = 12 * 1024 * 1024
+                    for filename in response["result"]["images"]:
+                        path = Path(filename).resolve()
+                        if path.parent != directory or path.suffix.lower() != ".png" or path.stat().st_size > budget:
+                            raise AgentError("Invalid capture or inline limit exceeded. Request fewer frames.")
+                        data = path.read_bytes()
+                        budget -= len(data)
+                        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                            raise AgentError("Expected PNG capture")
+                        result["content"].append(dict(type="image", mimeType="image/png",
+                                                      data=base64.b64encode(data).decode("ascii")))
         except (AgentError, OSError, ValueError) as exc:
             result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
     else:
@@ -969,7 +1133,10 @@ def main(argv=None):
         else:
             client = Client(args.project, args.engine, args.timeout, args.lock_timeout)
             if args.command == "mcp":
-                serve_mcp(client)
+                try:
+                    serve_mcp(client)
+                finally:
+                    client.close_draft()
                 return 0
             if args.command == "run":
                 text = sys.stdin.read(MAX_REQUEST_BYTES + 1) if args.request == "-" else Path(args.request).read_text(encoding="utf-8-sig")

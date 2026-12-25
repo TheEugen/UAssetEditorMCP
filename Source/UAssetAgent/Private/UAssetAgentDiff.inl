@@ -38,7 +38,11 @@ static FJson DiffSnapshot(const FString& Source, FString& Package)
         Require(Reader.IsValid(), TEXT("Cannot read backup"));
         FPackageFileSummary Summary;
         *Reader << Summary;
-        Require(!Reader->IsError() && FPackageName::IsValidLongPackageName(Summary.PackageName),
+        // Older UE assets store a deprecated folder name ("None") here.
+        // Let the diff loader operate without an instancing map in that case.
+        const bool Legacy = Summary.PackageName.IsEmpty() || Summary.PackageName == TEXT("None");
+        Require(!Reader->IsError() && Summary.Tag == PACKAGE_FILE_TAG && Summary.TotalHeaderSize > 0 &&
+            Summary.TotalHeaderSize <= Reader->TotalSize() && (Legacy || FPackageName::IsValidLongPackageName(Summary.PackageName)),
             TEXT("Invalid Blueprint backup header"));
         Reader.Reset();
         const FString Mount = TEXT("/Temp/UAssetAgentDiff_") + Guid(FGuid::NewGuid()) + TEXT("/");
@@ -46,10 +50,11 @@ static FJson DiffSnapshot(const FString& Source, FString& Package)
         FPackageName::RegisterMountPoint(Mount, Directory);
         ON_SCOPE_EXIT { FPackageName::UnRegisterMountPoint(Mount, Directory); };
         const FString TempName = Mount + FPaths::GetBaseFilename(Filename);
+        Require(FPackageName::IsValidLongPackageName(TempName, true), TEXT("Invalid backup filename"));
         UPackage* Loaded = DiffUtils::LoadPackageForDiff(FPackagePath::FromPackageNameChecked(TempName),
-            FPackagePath::FromPackageNameChecked(Summary.PackageName));
+            Legacy ? FPackagePath() : FPackagePath::FromPackageNameChecked(Summary.PackageName));
         Require(Loaded != nullptr, TEXT("Cannot load Blueprint backup"));
-        BP = FindObject<UBlueprint>(Loaded, *FPackageName::GetLongPackageAssetName(Summary.PackageName));
+        BP = FindObject<UBlueprint>(Loaded, *FPackageName::GetLongPackageAssetName(Legacy ? TempName : Summary.PackageName));
         Package = TempName;
         Require(BP && BP->GetOutermost() == Loaded, TEXT("Backup does not contain its Blueprint"));
         return DescribeDiffBlueprint(BP);

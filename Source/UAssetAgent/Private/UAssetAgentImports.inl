@@ -53,6 +53,10 @@ static void DescribeStaticMesh(UStaticMesh* Mesh, const FJson& Out)
 static void DescribeSkeletalMesh(USkeletalMesh* Mesh, const FJson& Out)
 {
     FSkinnedAssetCompilingManager::Get().FinishCompilation({Mesh});
+    TArray<TSharedPtr<FJsonValue>> MorphNames;
+    for (const UMorphTarget* Target : Mesh->GetMorphTargets())
+    { if (Target) { MorphNames.Add(MakeShared<FJsonValueString>(Target->GetName())); } }
+    Out->SetArrayField(TEXT("morph_targets"), MorphNames);
     const FSkeletalMeshModel* Model = Mesh->GetImportedModel();
     const FSkeletalMeshLODModel* Base = Model && Model->LODModels.Num() ? &Model->LODModels[0] : nullptr;
     Out->SetNumberField(TEXT("lods"), Model ? Model->LODModels.Num() : 0);
@@ -217,7 +221,7 @@ static void ReadImportSource(const FString& Path, const FJson& Request, const FJ
     const FString Actual = FinalImportPath(File);
     TArray<FString> Roots;
     if (!GConfig->GetArray(TEXT("UAssetAgent"), TEXT("ImportRoots"), Roots, GEngineIni))
-    { Roots.Add(TEXT("F:/pp-blender-agentic")); }
+    { Roots = {TEXT("F:/pp-blender-agentic"), TEXT("F:/pp-design-agentic")}; }
     bool Allowed = false;
     for (FString Root : Roots)
     {
@@ -228,8 +232,10 @@ static void ReadImportSource(const FString& Path, const FJson& Request, const FJ
         ON_SCOPE_EXIT { CloseHandle(Folder); };
         if (Actual.StartsWith(FinalImportPath(Folder) + TEXT("\\"), ESearchCase::CaseSensitive)) { Allowed = true; break; }
     }
-    Require(Allowed && FPaths::GetExtension(Actual).Equals(FPaths::GetExtension(Local), ESearchCase::IgnoreCase),
-        TEXT("Source outside configured import folders or mismatched extension"));
+    Require(Allowed, TEXT("Source outside configured import folders. Allowed folders: ") + FString::Join(Roots, TEXT(", ")) +
+        TEXT(". Configure [UAssetAgent] ImportRoots in Config/DefaultEngine.ini"));
+    Require(FPaths::GetExtension(Actual).Equals(FPaths::GetExtension(Local), ESearchCase::IgnoreCase),
+        TEXT("Resolved source has the wrong file extension. Expected .") + FPaths::GetExtension(Local));
     LARGE_INTEGER Size;
     Require(GetFileSizeEx(File, &Size) && Size.QuadPart > 0 && Size.QuadPart < MAX_int32, TEXT("Invalid import file size"));
     Bytes.SetNumUninitialized(static_cast<int32>(Size.QuadPart));
@@ -322,6 +328,7 @@ static UFbxFactory* MeshFactory(const FJson& Request, bool Combine, bool ImportL
 {
     const FJson Options = Request->HasField(TEXT("options")) ? Object(Request, TEXT("options")) : MakeShared<FJsonObject>();
     TSet<FString> Keys = {TEXT("uniform_scale"), TEXT("convert_scene"), TEXT("force_front_x"), TEXT("normals")};
+    if (Skeletal) { Keys.Add(TEXT("morph_targets")); }
     if (!Skeletal) { Keys.Append({TEXT("auto_collision"), TEXT("nanite"), TEXT("lightmap_uvs")}); }
     for (const auto& Pair : Options->Values) { Require(Keys.Contains(Pair.Key), TEXT("Unknown mesh option: ") + Pair.Key); }
     double Scale = 1;
@@ -350,7 +357,7 @@ static UFbxFactory* MeshFactory(const FJson& Request, bool Combine, bool ImportL
         UI->PhysicsAsset = nullptr;
         UI->bCreatePhysicsAsset = Boolean(Request, TEXT("create_physics_asset"));
         UI->SkeletalMeshImportData->ImportContentType = FBXICT_All;
-        UI->SkeletalMeshImportData->bImportMorphTargets = false;
+        UI->SkeletalMeshImportData->bImportMorphTargets = Boolean(Options, TEXT("morph_targets"));
         UI->SkeletalMeshImportData->bUpdateSkeletonReferencePose = false;
         UI->SkeletalMeshImportData->bUseT0AsRefPose = false;
         Data = UI->SkeletalMeshImportData;
@@ -486,7 +493,9 @@ static void PublishImports(TArray<FImportOutput>& Outputs, const FString& Scratc
 static void ImportAction(const FString& Action, const FJson& Request, const FJson& Response)
 {
     const bool Skeletal = Action == TEXT("import_skeletal_mesh");
+    const bool Animation = Action == TEXT("import_animation");
     const bool MeshImport = Action == TEXT("import_static_mesh");
+    const bool Fbx = Animation || MeshImport || Skeletal;
     const bool Dry = Boolean(Request, TEXT("dry_run"), true);
     const bool Replace = Boolean(Request, TEXT("replace"));
     bool Combine = Boolean(Request, TEXT("combine_meshes"), true);
@@ -497,16 +506,17 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Source.ReplaceInline(TEXT("\\"), TEXT("/"));
     const FString Destination = MeshImport ? String(Request, TEXT("destination")) : PackagePath(Request);
     const FString Name = MeshImport ? FPaths::GetBaseFilename(Source) : FPackageName::GetLongPackageAssetName(Destination);
-    const FString Kind = MeshImport || Skeletal ? FString() : String(Request, TEXT("kind"));
+    const FString Kind = Fbx ? FString() : String(Request, TEXT("kind"));
     const bool Flip = Boolean(Request, TEXT("flip_green"));
     const bool UI = Kind == TEXT("ui");
-    Require(MeshImport || Skeletal || UI || Kind == TEXT("color") || Kind == TEXT("normal") || Kind == TEXT("masks"), TEXT("Invalid texture kind"));
+    Require(Fbx || UI || Kind == TEXT("color") || Kind == TEXT("normal") || Kind == TEXT("masks"), TEXT("Invalid texture kind"));
     Require(!Request->HasField(TEXT("mipmaps")) || (UI && Request->HasTypedField<EJson::Boolean>(TEXT("mipmaps"))),
         TEXT("mipmaps requires a boolean and kind ui"));
     const bool Mipmaps = Boolean(Request, TEXT("mipmaps"));
     Require(!Flip || Kind == TEXT("normal"), TEXT("flip_green requires a normal map"));
     Require(IsProjectContentPath(Destination, MeshImport), TEXT("Invalid project destination"));
-    Require(Source.EndsWith(MeshImport || Skeletal ? TEXT(".fbx") : TEXT(".png")), TEXT("Expected an FBX mesh or PNG texture"));
+    const FString Extension = Fbx ? TEXT(".fbx") : TEXT(".png");
+    Require(Source.EndsWith(Extension), TEXT("Wrong file extension. Expected ") + Extension);
     const FJson Materials = Request->HasField(TEXT("materials")) ? Object(Request, TEXT("materials")) : MakeShared<FJsonObject>();
     const FJson Expected = Request->HasField(TEXT("expected_revisions")) ? Object(Request, TEXT("expected_revisions")) : MakeShared<FJsonObject>();
     Require(!(Request->HasField(TEXT("expected_revision")) && Request->HasField(TEXT("expected_revisions"))),
@@ -514,13 +524,13 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Response->SetBoolField(TEXT("dry_run"), Dry);
     TArray<uint8> Bytes;
     ReadImportSource(Source, Request, Response, Bytes);
-    const bool Alpha = !MeshImport && !Skeletal && PngHasAlpha(Bytes);
+    const bool Alpha = !Fbx && PngHasAlpha(Bytes);
     const FString Id = FGuid::NewGuid().ToString(EGuidFormats::Digits);
     const FString Scratch = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("UAssetAgent") / Id);
     IFileManager& Files = IFileManager::Get();
     Require(Files.MakeDirectory(*Scratch, true), TEXT("Cannot create import workspace"));
     ON_SCOPE_EXIT { Files.DeleteDirectory(*Scratch, false, true); };
-    const FString Copy = Scratch / (MeshImport || Skeletal ? TEXT("source.fbx") : TEXT("source.png"));
+    const FString Copy = Scratch / (Fbx ? TEXT("source.fbx") : TEXT("source.png"));
     Require(FFileHelper::SaveArrayToFile(Bytes, *Copy), TEXT("Cannot stage import source"));
     Bytes.Empty();
     const FString Temp = TEXT("/Game/__UAssetAgent_") + Id;
@@ -530,7 +540,34 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     Task->Filename = Copy;
     UFactory* Factory;
     TMap<FName, FImportLodGroup> Groups;
-    if (MeshImport || Skeletal)
+    if (Animation)
+    {
+        USkeleton* Skeleton = Cast<USkeleton>(LoadExactAsset(String(Request, TEXT("skeleton"))));
+        Require(Skeleton != nullptr, TEXT("Animation import requires a saved skeleton"));
+        auto* Importer = MeshFactory(Request, true, false, true);
+        UFbxImportUI* Settings = Importer->ImportUI;
+        Settings->MeshTypeToImport = FBXIT_Animation;
+        Settings->OriginalImportType = FBXIT_Animation;
+        Settings->bImportMesh = false;
+        Settings->bImportAnimations = true;
+        Settings->bCreatePhysicsAsset = false;
+        Settings->Skeleton = Skeleton;
+        auto* Data = Settings->AnimSequenceImportData.Get();
+        Data->bUseDefaultSampleRate = false;
+        Data->CustomSampleRate = Integer(Request, TEXT("sample_rate"), 0);
+        Require(Data->CustomSampleRate >= 0 && Data->CustomSampleRate <= 240, TEXT("Invalid sample rate"));
+        Data->AnimationLength = FBXALIT_ExportedTime;
+        if (Request->HasField(TEXT("start_frame")) || Request->HasField(TEXT("end_frame")))
+        {
+            const int32 First = Integer(Request, TEXT("start_frame"), -1);
+            const int32 Last = Integer(Request, TEXT("end_frame"), -1);
+            Require(First >= 0 && Last > First && Last - First <= 36000, TEXT("Invalid take range"));
+            Data->AnimationLength = FBXALIT_SetRange;
+            Data->FrameImportRange = FInt32Interval(First, Last);
+        }
+        Factory = Importer;
+    }
+    else if (MeshImport || Skeletal)
     {
         Require(!Skeletal || (Combine && !Request->HasField(TEXT("combine_meshes")) &&
             !Request->HasField(TEXT("expected_revisions"))), TEXT("Expected a single skeletal mesh"));
@@ -547,7 +584,8 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
         Factory = TextureFactory;
     }
     Factory->SetAssetImportTask(Task);
-    UClass* Type = Skeletal ? USkeletalMesh::StaticClass() : MeshImport ? UStaticMesh::StaticClass() : UTexture2D::StaticClass();
+    UClass* Type = Animation ? UAnimSequence::StaticClass() : Skeletal ? USkeletalMesh::StaticClass() :
+        MeshImport ? UStaticMesh::StaticClass() : UTexture2D::StaticClass();
     const int32 Warnings = GWarn->GetNumWarnings(), Errors = GWarn->GetNumErrors();
     ON_SCOPE_EXIT
     {
@@ -606,7 +644,16 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
             Require(Item.Previous->GetClass() == Type, TEXT("Replacement class mismatch"));
             ++Replaced;
         }
-        if (Skeletal)
+        if (Animation)
+        {
+            auto* Clip = CastChecked<UAnimSequence>(Asset);
+            Require(Clip->GetSkeleton() == LoadExactAsset(String(Request, TEXT("skeleton"))) &&
+                Clip->GetPlayLength() > 0 && Clip->GetDataModel() && Clip->GetDataModel()->GetNumBoneTracks() > 0,
+                TEXT("Empty animation or incompatible skeleton"));
+            if (Clip->AssetImportData) { Clip->AssetImportData->UpdateFilenameOnly(Source); }
+            DescribeSequence(Clip, Response);
+        }
+        else if (Skeletal)
         {
             PrepareSkeletalImport(Outputs, Request, Response, Source, Temp, Materials, UsedSlots);
         }

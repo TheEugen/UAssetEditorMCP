@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.0 (protocol 38)
+
+- Added the design delivery directory to default import roots. Added optional skeletal morph targets and animation-only FBX import on an existing skeleton.
+- Enabled ordinary const Blueprints including notify and equipment definitions. Inspect function locals and const flags, edit local variables and compare changes with backups.
+- Added isolated animation drafts with undo and revision-checked commit, channel and range edits, actor-space sampling, IK, contact diagnostics and inline PNGs.
+- Added clip filtering, masked blending, extraction, retargeting, root edits, facial curves, montage segments and notify editing. Author Blend Spaces, Aim Offsets, AnimGraph players, pose caches, slots, states and transition rules.
+- Key Control Rig transforms in world or component space and match limb poses across IK and FK switches with `match`.
+- Preview Sequencer camera cuts and temporary edits as diagnostic frames. Run fixed-step playback and sphere physics in disposable PIE sessions. See the [protocol](docs/protocol.md#motion-editing-in-protocol-38) for limits and examples.
+
 ## 2.4.0 (protocol 37)
 
 - Import UI PNGs with sRGB, preserved alpha, the UI texture group and virtual texture streaming disabled. Set `mipmaps: true` for downscaled HUD images. Import and inspection report the texture group, virtual texture streaming and mipmap settings.
