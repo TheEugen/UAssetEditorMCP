@@ -104,6 +104,10 @@
 #include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "Materials/MaterialExpressionNamedReroute.h"
+#include "MaterialDomain.h"
+#include "MaterialStatsCommon.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "MaterialShared.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
@@ -1883,7 +1887,7 @@ static TArray<FMemberDependent> CaptureMemberDependents(UBlueprint* Blueprint,
 #include "UAssetAgentCapture.inl"
 #include "UAssetAgentMotion.inl"
 
-static constexpr int32 ProtocolVersion = 39;
+static constexpr int32 ProtocolVersion = 40;
 
 static void Execute(const FJson& Request, const FJson& Response, const FString& StageDirectory = FString(), const FString& Directory = FString())
 {

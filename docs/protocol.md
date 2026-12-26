@@ -1,8 +1,8 @@
-# UAsset Agent JSON protocol, version 38
+# UAsset Agent JSON protocol, version 40
 
 ### Working with Unreal Editor open on Win64
 
-Use the protocol 39 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
+Use the protocol 40 plugin and Python client together. Launch a single project editor with `-UAssetAgentLive` for one session, or add this setting to the project's `Config/DefaultEngine.ini` and restart the editor.
 
 ```ini
 [UAssetAgent]
@@ -1264,9 +1264,9 @@ blocks the save. An additive signature change can proceed when all affected
 callers compile. Run these checks through the normal revision-guarded dry run
 and repeat the same batch to save.
 
-## Master materials (protocol 37)
+## Master materials (protocol 40)
 
-Use `blueprint_material_create` to build a new default-lit surface material. Preview first. The tool wires and lays out the graph, compiles its default SM5 permutation and reports `shader_errors`. Repeat with `dry_run:false` to save a new package. Existing targets are rejected.
+Use `blueprint_material_create` for a new material. Preview first. It compiles the default SM5 permutation and reports `shader_errors`, `pixel_instructions`, `vertex_instructions` and `samplers`. A material that fails to compile is never saved.
 
 ```json
 {
@@ -1288,21 +1288,33 @@ Use `blueprint_material_create` to build a new default-lit surface material. Pre
 }
 ```
 
-List 1–256 nodes in dependency order. Each `id` must be a unique identifier. A link names an earlier node. For vectors and textures, the default is RGB and the suffixes `.r`, `.g`, `.b` and `.a` select channels. Parameter nodes use `id` as the parameter name unless given a unique `name`.
+List 1–256 nodes in dependency order. Each `id` must be a unique identifier and becomes the object name `Node_<id>`. Parameter nodes use `id` as the parameter name unless given a unique `name`.
 
-| Node type | Required fields |
+A link is `"Id"`, `"Id.r"` for a channel or `{"node":"Id","output_index":1}`. Custom outputs use `{"node":"Id","output":"Name"}`. Vectors and textures give RGB by default. Fields marked with * also accept a number.
+
+| Node type | Fields |
 |---|---|
-| `scalar` | Numeric `value` |
-| `vector` | Linear RGBA `value` array |
-| `texture` | Saved Texture2D package in `texture`. Unreal selects the sampler from its settings. |
+| `scalar`, `vector` | `value`: a number, or linear RGBA |
+| `constant` | `value`: a number or a list of 2–4 numbers |
+| `texture` | Parameter with `texture`, optional `uv` link. Unreal selects the sampler unless `sampler_type` is set. |
+| `texture_sample` | As above without a parameter, or with a `texture_object` link |
+| `texture_object`, `texture_object_parameter` | `texture` |
 | `static_switch` | Boolean `value`, true link `a`, false link `b` |
-| `multiply`, `add` | Links `a` and `b` |
-| `lerp` | Links `a`, `b` and `alpha` |
-| `one_minus` | Link `input` |
+| `add`, `subtract`, `multiply`, `divide`, `min`, `max` | `a`*, `b`* |
+| `append`, `distance` | Links `a`, `b` |
+| `lerp` | `a`*, `b`*, `alpha`* |
+| `one_minus`, `saturate`, `normalize` | Link `input` |
+| `component_mask` | Link `input`, `channels` such as `"rg"` |
+| `texture_coordinate` | Optional tiling through `properties` |
+| `world_position`, `camera_position`, `vertex_normal` | None |
+| `custom` | HLSL `code`, `output_type`, `inputs` as a map of names to links, optional `outputs` and `description` |
+| `expression` | `class` of any other engine expression, `inputs` by pin name, `properties` as Unreal text |
 
-Other outputs include `specular`, `emissive`, `opacity_mask` for `blend_mode:"masked"` and `opacity` for `blend_mode:"translucent"`. Only active inputs are accepted. Defaults are `blend_mode:"opaque"`, `two_sided:false` and `skeletal_mesh:true`.
+Every node also accepts `properties`, a map of property names to Unreal text, and `x` and `y` for its position.
 
-Use `blueprint_material_inspect` on a saved master to read its revision, expressions, input connections and supported surface outputs. Links use Unreal object names and zero-based output indices. Generated expressions use the prefix `Node_`. Use the instance operations below to customize a saved material instance.
+Material settings are `domain` (`surface`, `ui`, `post_process`, `deferred_decal`, `light_function`, `volume`), `blend_mode`, `translucency_lighting`, `two_sided`, `skeletal_mesh` and `use_material_attributes`. For a UI material set `domain:"ui"` and `skeletal_mesh:false`. A translucent surface accepts normal, roughness and the other lit outputs with `translucency_lighting:"surface_per_pixel_lighting"`. An output that the domain and blend mode ignore is rejected.
+
+`blueprint_material_inspect` returns the revision, settings and usage flags, plus every node with its class, position, inputs, values, sampler type and source, Custom code and remaining `properties`.
 
 ## Material instances (protocol 3)
 

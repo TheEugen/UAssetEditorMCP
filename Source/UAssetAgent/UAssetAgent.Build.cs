@@ -17,7 +17,8 @@ public class UAssetAgent : ModuleRules
             "UnrealEd", "BlueprintGraph", "Kismet", "KismetCompiler", "Json", "AssetRegistry", "Projects", "InputCore",
             "AnimGraph", "AnimGraphRuntime", "AnimationModifiers", "AnimationBlueprintLibrary", "TargetPlatform",
             "SkeletalMeshUtilitiesCommon", "MeshReductionInterface", "MeshUtilities", "Slate",
-            "UMG", "UMGEditor", "SlateCore", "MovieScene", "AssetTools", "RHI", "GameplayTags"
+            "UMG", "UMGEditor", "SlateCore", "MovieScene", "AssetTools", "RHI", "RenderCore", "GameplayTags",
+            "MaterialEditor"
         });
     }
 }

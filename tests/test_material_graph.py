@@ -41,3 +41,25 @@ class MaterialGraphTests(unittest.TestCase):
                      dict(id="X", type="custom")):
             with self.subTest(node=node), self.assertRaises(agent.AgentError):
                 agent.validate_request(dict(self.graph, action="material_create", nodes=self.graph["nodes"] + [node]))
+
+    def test_ui_and_custom_nodes(self):
+        nodes = [dict(id="UV", type="texture_coordinate", index=0, tiling=[2, 2]),
+                 dict(id="Map", type="texture_sample", texture="/Game/T_Mask", uv="UV", sampler_type="masks",
+                      sampler_source="clamp_world_group_settings"),
+                 dict(id="Half", type="multiply", a="Map.rgb", b=0.5),
+                 dict(id="Size", type="constant", value=[1, 2]),
+                 dict(id="Mask", type="component_mask", input="Map", channels="rg"),
+                 dict(id="Fade", type="custom", code="return UV.x;", output_type="float1", outputs={"Extra": "float3"},
+                      inputs={"UV": "Mask", "Size": {"node": "Size", "output_index": 0}})]
+        good = dict(action="material_create", asset="/Game/M_UI", domain="ui", blend_mode="translucent", nodes=nodes,
+                    outputs={"opacity": "Fade", "emissive": "Fade.Extra"})
+        agent.validate_request(good)
+        for node in (dict(id="X", type="custom", code="return 1;"), dict(id="X", type="constant", value=[1] * 5),
+                     dict(id="X", type="component_mask", input="Map", channels="gr"),
+                     dict(id="X", type="saturate", input=1), dict(id="X", type="custom", code="", output_type="float1"),
+                     dict(id="X", type="expression"), dict(id="X", type="divide", a="UV.r", b=2),
+                     dict(id="X", type="custom", code="return A;", output_type="float1", inputs={"A": "Later"})):
+            with self.subTest(node=node), self.assertRaises(agent.AgentError):
+                agent.validate_request(dict(good, nodes=nodes + [node]))
+        with self.assertRaises(agent.AgentError):
+            agent.validate_request(dict(good, domain="hud"))

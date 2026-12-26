@@ -8,28 +8,32 @@ import argparse
 import base64
 from contextlib import contextmanager
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
 import uuid
 
-VERSION = "2.6.0"
-PROTOCOL_VERSION = 39
+VERSION = "2.7.0"
+PROTOCOL_VERSION = 40
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent
 MOTION_READ = {"animation_ik_inspect", "animation_pie", "sequence_preview", "animation_find_clips", "animation_inspect_skeleton", "animation_inspect_controls", "animation_preview",
                "animation_validate", "animation_capture_frames", "sequence_inspect"}
 MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_sequence", "animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
                 "sequence_create", "sequence_apply"}
-LIVE_BATCH = MOTION_WRITE | {"asset_apply", "asset_create", "material_apply", "material_create", "level_apply", "delete_asset",
+LEVEL_READ = {"level_inspect"}
+MAP_WRITE = {"level_apply"}
+LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
                              "import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
-DISK_QUERIES = frozenset(MOTION_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
-                          "find_path", "diff", "asset_inspect", "material_inspect", "level_inspect", "compile"})
+DISK_QUERIES = frozenset(MOTION_READ | LEVEL_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
+                          "find_path", "diff", "asset_inspect", "material_inspect", "compile"})
 
 
 class AgentError(Exception):
@@ -135,17 +139,29 @@ def validate_import(request):
         raise AgentError("materials must map slot names to material package paths")
 
 
-MATERIAL_NODES = ("scalar", "vector", "texture", "add", "multiply", "lerp", "one_minus", "static_switch")
-MATERIAL_OUTPUTS = ("base_color", "metallic", "specular", "roughness", "normal", "ambient_occlusion",
-                    "emissive", "opacity_mask", "opacity")
+MATERIAL_BINARY = ("add", "subtract", "multiply", "divide", "min", "max", "append", "distance", "static_switch", "lerp")
+MATERIAL_UNARY = ("one_minus", "saturate", "normalize", "component_mask")
+MATERIAL_TEXTURES = ("texture", "texture_sample", "texture_object", "texture_object_parameter")
+MATERIAL_CHANNELS = {"texture": ("r", "g", "b", "a", "rgb", "rgba"), "texture_sample": ("r", "g", "b", "a", "rgb", "rgba"),
+                     "vector": ("r", "g", "b", "a"), "constant": ("r", "g", "b", "a"), "world_position": ("xyz", "xy", "z")}
+MATERIAL_NODES = MATERIAL_BINARY + MATERIAL_UNARY + MATERIAL_TEXTURES + (
+    "scalar", "vector", "constant", "texture_coordinate", "world_position", "camera_position", "vertex_normal", "custom", "expression")
+MATERIAL_OUTPUTS = ("base_color", "metallic", "specular", "roughness", "normal", "ambient_occlusion", "emissive", "opacity_mask",
+                    "opacity", "anisotropy", "tangent", "subsurface_color", "custom_data_0", "custom_data_1", "refraction",
+                    "world_position_offset", "pixel_depth_offset", "shading_model", "displacement", "material_attributes")
+MATERIAL_DOMAINS = ("surface", "deferred_decal", "light_function", "volume", "post_process", "ui")
+MATERIAL_BLENDS = ("opaque", "masked", "translucent", "additive", "modulate", "alpha_composite", "alpha_holdout")
+MATERIAL_LIGHTING = ("volumetric_non_directional", "volumetric_directional", "volumetric_per_vertex_non_directional",
+                     "volumetric_per_vertex_directional", "surface", "surface_per_pixel_lighting")
 
 
 def validate_material_create(request):
     if not is_project_package_path(request.get("asset")) or "expected_revision" in request:
         raise AgentError("material_create requires a new project package")
-    if request.get("blend_mode", "opaque") not in ("opaque", "masked", "translucent"):
-        raise AgentError("Unknown blend_mode")
-    for key in ("two_sided", "skeletal_mesh"):
+    for key, allowed in (("blend_mode", MATERIAL_BLENDS), ("domain", MATERIAL_DOMAINS), ("translucency_lighting", MATERIAL_LIGHTING)):
+        if key in request and request[key] not in allowed:
+            raise AgentError("Unknown " + key)
+    for key in ("two_sided", "skeletal_mesh", "use_material_attributes"):
         if key in request and not isinstance(request[key], bool):
             raise AgentError(key + " must be a boolean")
     nodes, outputs = request.get("nodes"), request.get("outputs")
@@ -155,12 +171,18 @@ def validate_material_create(request):
         raise AgentError("Supply valid material outputs")
     built = {}
 
+    def number(value):
+        return type(value) in (int, float) and abs(value) <= 3.40282346e38
+
     def check_link(link):
+        if isinstance(link, dict):
+            link = link.get("node")
         if not isinstance(link, str):
             raise AgentError("Material connections require node identifiers")
         node_id, dot, channel = link.partition(".")
-        node_id = node_id.casefold()
-        if node_id not in built or dot and (channel not in ("r", "g", "b", "a") or built[node_id] not in ("texture", "vector")):
+        kind = built.get(node_id.casefold())
+        # Custom and expression nodes name their own outputs, which only the engine knows.
+        if kind is None or dot and kind not in ("custom", "expression") and channel.casefold() not in MATERIAL_CHANNELS.get(kind, ()):
             raise AgentError("Invalid material connection: " + link)
 
     for node in nodes:
@@ -169,23 +191,34 @@ def validate_material_create(request):
         key, kind = node.get("id"), node["type"]
         if not isinstance(key, str) or not key.isidentifier() or len(key) > 128 or key.casefold() == "none" or key.casefold() in built:
             raise AgentError("Supply a unique node identifier")
-        if kind in ("multiply", "add", "static_switch", "lerp"):
-            check_link(node.get("a"))
-            check_link(node.get("b"))
-        if kind == "lerp":
-            check_link(node.get("alpha"))
-        if kind == "one_minus":
-            check_link(node.get("input"))
-        if kind == "texture" and not isinstance(node.get("texture"), str):
+        required = ("a", "b") if kind in MATERIAL_BINARY else ("input",) if kind in MATERIAL_UNARY else ()
+        for field in required + (("alpha",) if kind == "lerp" else ()):
+            if not (number(node.get(field)) and field != "input"):
+                check_link(node.get(field))
+        for field in ("uv", "texture_object"):
+            if field in node:
+                check_link(node[field])
+        if "inputs" in node:
+            if not isinstance(node["inputs"], dict):
+                raise AgentError("inputs must map input names to connections")
+            for link in node["inputs"].values():
+                check_link(link)
+        if kind in MATERIAL_TEXTURES and kind != "texture_sample" and not isinstance(node.get("texture"), str):
             raise AgentError("Supply a texture package")
+        if kind == "custom" and not all(isinstance(node.get(k), str) and node[k] for k in ("code", "output_type")):
+            raise AgentError("A custom node requires code and output_type")
+        if kind == "expression" and not isinstance(node.get("class"), str):
+            raise AgentError("An expression node requires a class")
+        if kind == "component_mask" and not re.fullmatch("r?g?b?a?", node.get("channels") or "?"):
+            raise AgentError("channels must combine r, g, b and a in order")
         value = node.get("value")
         if kind == "static_switch" and not isinstance(value, bool):
             raise AgentError("Static switch requires a boolean value")
-        if kind in ("scalar", "vector"):
-            values = [value] if kind == "scalar" else value
-            if not isinstance(values, list) or len(values) != (1 if kind == "scalar" else 4) or any(
-                    type(v) not in (int, float) or not abs(v) <= 3.40282346e38 for v in values):
-                raise AgentError("Expected finite scalar or RGBA parameter")
+        if kind in ("scalar", "vector", "constant"):
+            values = value if isinstance(value, list) else [value]
+            sizes = {"scalar": (1,), "vector": (4,), "constant": (1, 2, 3, 4)}[kind]
+            if len(values) not in sizes or (kind == "scalar" and isinstance(value, list)) or not all(map(number, values)):
+                raise AgentError("Expected a finite number, or a list with the node's component count")
         built[key.casefold()] = kind
     for link in outputs.values():
         check_link(link)
@@ -213,7 +246,7 @@ def validate_request(request):
     action = request.get("action")
     if "repair" in request and (action != "apply" or not isinstance(request["repair"], bool)):
         raise AgentError("repair must be a boolean on apply")
-    if not isinstance(action, str) or action not in IMPORT_ACTIONS | MOTION_READ | MOTION_WRITE | {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "material_create", "level_inspect", "level_apply", "references", "find_path", "replace_references", "move_asset"}:
+    if not isinstance(action, str) or action not in IMPORT_ACTIONS | MOTION_READ | MOTION_WRITE | LEVEL_READ | MAP_WRITE | {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "material_create", "references", "find_path", "replace_references", "move_asset"}:
         raise AgentError("Unknown action; read blueprint_protocol for supported actions")
     if action in {"sequence_apply", "sequence_create"}:
         operations = request.get("operations")
@@ -275,7 +308,7 @@ def validate_request(request):
             action not in {"inspect", "apply", "create"} or mode not in ("summary", "full") or
             not isinstance(request["include_components"], bool)):
         raise AgentError("include_components must be a boolean and requires summary or full")
-    if action in {"import_texture", "import_skeletal_mesh", "table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "level_inspect", "level_apply"}:
+    if action in {"import_texture", "import_skeletal_mesh", "table_inspect", "inspect", "components", "apply", "create", "delete_asset", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply"} | LEVEL_READ | MAP_WRITE:
         asset = request.get("asset", "")
         if not is_project_package_path(asset):
             raise AgentError("asset must be a package path such as /Game/Folder/Asset or /PluginName/Folder/Asset")
@@ -347,7 +380,7 @@ def validate_request(request):
             raise AgentError("expected_revisions requires a supported multi-package edit action and a revision map")
         for asset, revision in revisions.items():
             validate_request({"action": "inspect", "asset": asset, "expected_revision": revision})
-    if action in {"material_apply", "level_apply", "asset_apply"} or "expected_revision" in request:
+    if action in {"material_apply", "asset_apply"} | MAP_WRITE or "expected_revision" in request:
         revision = request.get("expected_revision")
         if not isinstance(revision, str) or len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
             raise AgentError("expected_revision must be the SHA-1 revision returned by inspect")
@@ -832,6 +865,7 @@ def tool_definitions():
     mesh_options = {key: {"type": "boolean", "default": key == "convert_scene"} for key in MESH_FLAGS}
     mesh_options.update(uniform_scale={"type": "number", "minimum": 1.17549436e-38, "maximum": 3.40282346e38, "default": 1},
                         normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
+    revision = {"type": "string", "pattern": "^[0-9a-f]{40}$"}
     specs = [
         ("blueprint_import_animation", "Import one FBX animation take on an existing project skeleton, without importing a mesh. The response lists takes.",
          dict(import_fields, asset=asset, skeleton=asset, take={"type": "string"}, start_frame={"type": "integer"}, end_frame={"type": "integer"},
@@ -887,19 +921,22 @@ def tool_definitions():
                       "required": ["sequence"], "additionalProperties": False},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
           "dry_run": {"type": "boolean", "default": True}}, ["asset", "class"]),
-        ("blueprint_material_create", "Create and compile a new master material. Wire earlier node IDs or channels like ORM.g to inputs and outputs. Read blueprint_protocol for node fields.",
-         {"asset": asset, "dry_run": {"type": "boolean", "default": True},
-          "blend_mode": {"type": "string", "enum": ["opaque", "masked", "translucent"], "default": "opaque"},
+        ("blueprint_material_create", "Create a master material from a node graph, including UI, translucent and custom HLSL materials. Compiles before saving and returns shader errors, instruction and sampler counts. Defaults to a dry run. Read blueprint_protocol for nodes.", {
+          "asset": asset, "dry_run": {"type": "boolean", "default": True},
+          "domain": {"type": "string", "enum": list(MATERIAL_DOMAINS), "default": "surface"},
+          "blend_mode": {"type": "string", "enum": list(MATERIAL_BLENDS), "default": "opaque"},
+          "shading_model": {"type": "string", "description": "Engine shading model, e.g. default_lit or unlit."},
+          "translucency_lighting": {"type": "string", "enum": list(MATERIAL_LIGHTING),
+                                    "description": "surface or surface_per_pixel_lighting activates normal and roughness on translucent materials."},
           "two_sided": {"type": "boolean", "default": False}, "skeletal_mesh": {"type": "boolean", "default": True},
+          "opacity_mask_clip_value": {"type": "number"}, "use_material_attributes": {"type": "boolean", "default": False},
+          "usage": {"type": "object", "additionalProperties": {"type": "boolean"}, "description": "Usage flags, e.g. {\"nanite\": true}."},
           "nodes": {"type": "array", "minItems": 1, "maxItems": 256, "items": {
-              "type": "object", "required": ["id", "type"], "additionalProperties": False,
-              "properties": {"type": {"type": "string", "enum": list(MATERIAL_NODES)},
-                             "value": {"oneOf": [{"type": "number"}, {"type": "boolean"},
-                                                 {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}]},
-                             **{k: {"type": "string"} for k in ("id", "name", "a", "b", "input", "alpha", "texture")}}}},
+              "type": "object", "required": ["id", "type"],
+              "properties": {"id": {"type": "string"}, "type": {"type": "string", "enum": list(MATERIAL_NODES)}}}},
           "outputs": {"type": "object", "minProperties": 1, "additionalProperties": False,
-                      "properties": {k: {"type": "string"} for k in MATERIAL_OUTPUTS}}}, ["asset", "nodes", "outputs"]),
-        ("blueprint_material_inspect", "Inspect a master material graph and its output connections or a Material Instance Constant and its parameters.", {"asset": asset}, ["asset"]),
+                      "properties": {k: {"type": ["string", "object"]} for k in MATERIAL_OUTPUTS}}}, ["asset", "nodes", "outputs"]),
+        ("blueprint_material_inspect", "Inspect a master material graph with all node values, settings and output connections, or a Material Instance Constant and its parameters.", {"asset": asset}, ["asset"]),
         ("blueprint_material_apply", "Apply Material Instance Constant parameter overrides or change its parent. Defaults to a dry run. Read blueprint_protocol for operations.", {
             "asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
             "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
@@ -907,7 +944,7 @@ def tool_definitions():
         ("blueprint_level_inspect", "Inspect placed actors in a map's persistent level, including World Partition actors. Returns GUIDs, transforms, tags, instance property overrides, referenced assets and a revision.", {
             "asset": asset, "search": {"type": "string", "description": "Match actor name, label, class path or GUID."}}, ["asset"]),
         ("blueprint_level_apply", "Move, replace, spawn, delete or edit placed actors, including World Partition actors. Defaults to a dry run. Use the revision from level inspection and read blueprint_protocol for operations.", {
-            "asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+            "asset": asset, "expected_revision": revision,
             "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
             "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),
         ("blueprint_references", "Read package dependents or dependencies from Unreal's Asset Registry. Can traverse recursively and include soft references.", {
@@ -1159,7 +1196,7 @@ def main(argv=None):
                     raise AgentError("Request exceeds 4 MiB")
                 request = read_json(text)
                 if args.dry_run:
-                    if not isinstance(request, dict) or request.get("action") not in IMPORT_ACTIONS | {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "material_create", "level_apply", "asset_apply", "asset_create", "replace_references", "move_asset", "duplicate_asset"}:
+                    if not isinstance(request, dict) or request.get("action") not in IMPORT_ACTIONS | {"apply", "create", "delete_asset", "fixup_redirectors", "material_apply", "material_create", "asset_apply", "asset_create", "replace_references", "move_asset", "duplicate_asset"} | MAP_WRITE:
                         raise AgentError("--dry-run requires an edit or maintenance request")
                     request["dry_run"] = True
             elif args.command == "functions":

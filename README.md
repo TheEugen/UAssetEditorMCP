@@ -28,7 +28,7 @@ removed. Struct field types and defaults can also be edited. These edits preview
 changes to saved consumers and require the preview revision map when publishing
 a change across several packages.
 
-On Win64, [protocol 39](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
+On Win64, [protocol 40](docs/protocol.md#import-fbx-meshes-and-png-textures-on-win64)
 supports static and skeletal FBX import, PNG texture import, mesh measurements and material
 slot editing. Skeletal meshes can share a skeleton or generate one, with optional physics bodies.
 For [HUD textures](docs/protocol.md#textures), use `"kind":"ui"` with
@@ -42,7 +42,7 @@ after a save and reports `lods_verified`.
 All import tools preview by default. Configure trusted import
 folders in the project's `DefaultEngine.ini`.
 
-Use [blueprint_material_create](docs/protocol.md#master-materials-protocol-37)
+Use [blueprint_material_create](docs/protocol.md#master-materials-protocol-40)
 to build a master material with parameter nodes, packed texture channels,
 arithmetic, interpolation and static switches. Preview compiles the shaders.
 Inspect the saved graph with `blueprint_material_inspect`.
@@ -92,7 +92,7 @@ Project content plugins use their Unreal mount names. For example, list Blueprin
 
 ### Use an open editor on Win64
 
-With protocol 39, start Unreal Editor with `-UAssetAgentLive` or set
+With protocol 40, start Unreal Editor with `-UAssetAgentLive` or set
 `LiveEditor=True` under `[UAssetAgent]` in the project's `Config/DefaultEngine.ini`
 and restart Unreal. The same MCP calls now inspect Blueprint graphs and components
 in memory and can publish imports, level edits, maintenance, Control Rig and

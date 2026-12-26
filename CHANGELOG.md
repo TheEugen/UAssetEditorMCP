@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7.0 (protocol 40)
+
+- Create UI, translucent, masked and other material domains with constants, coordinates, more math, Custom HLSL and any engine expression.
+
 ## 2.6.0 (protocol 39)
 
 - Create animation layer interfaces, implement them, add self layers and link layers in an AnimGraph.

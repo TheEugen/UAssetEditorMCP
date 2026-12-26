@@ -158,20 +158,60 @@ static void EditMaterialInstance(UMaterialInstanceConstant* Instance, const FJso
     }
 }
 
+// Mirrors the material editor's statistics for a resource without an open editor.
+static void DescribeShaderStatistics(const FMaterialResource& Resource, const FJson& Response)
+{
+    const FMaterialShaderMap* Map = Resource.GetGameThreadShaderMap();
+    if (!Map) { return; }
+    TMap<FName, TArray<FMaterialStatsUtils::FRepresentativeShaderInfo>> Types;
+    FMaterialStatsUtils::GetRepresentativeShaderTypesAndDescriptions(Types, &Resource);
+    uint32 Pixel = 0, Vertex = 0;
+    for (const auto& Pair : Types)
+    {
+        TMap<FHashedName, TShaderRef<FShader>> Shaders;
+        const FMeshMaterialShaderMap* Mesh = nullptr;
+        if (!Resource.IsUIMaterial())
+        {
+            const FVertexFactoryType* Factory = FindVertexFactoryType(Pair.Key);
+            Mesh = Factory ? Map->GetMeshShaderMap(Factory) : nullptr;
+            if (!Mesh) { continue; }
+            Mesh->GetShaderList(*Map, Shaders);
+        }
+        for (const auto& Info : Pair.Value)
+        {
+            uint32 Count = 0;
+            if (Mesh)
+            {
+                const TShaderRef<FShader>* Shader = Shaders.Find(Info.ShaderName);
+                if (Shader) { Count = Mesh->GetMaxNumInstructionsForShader(*Map, Shader->GetType()); }
+            }
+            else if (FShaderType* Type = FindShaderTypeByName(Info.ShaderName)) { Count = Map->GetMaxNumInstructionsForShader(Type); }
+            uint32& Total = Info.ShaderType <= ERepresentativeShader::LastFragmentShader ? Pixel : Vertex;
+            Total = FMath::Max(Total, Count);
+        }
+    }
+    Response->SetNumberField(TEXT("pixel_instructions"), Pixel);
+    Response->SetNumberField(TEXT("vertex_instructions"), Vertex);
+    Response->SetNumberField(TEXT("samplers"), FMath::Max(Resource.GetSamplerUsage(), 0));
+}
+
 static void ValidateMaterialShaders(UMaterial* Material, UMaterialInstance* Instance, const FJson& Response)
 {
     // A standalone resource lets the commandlet validate shaders under NullRHI.
-    FMaterialResource Resource;
+    FMaterialResource* Owned = new FMaterialResource();
+    // Queued render commands can still hold a reference, also when compilation failed.
+    ON_SCOPE_EXIT { FlushRenderingCommands(); FMaterial::DeferredDelete(Owned); };
+    FMaterialResource& Resource = *Owned;
     Resource.SetMaterial(Material, Instance, ERHIFeatureLevel::SM5, EMaterialQualityLevel::High);
     const bool Compiled = Resource.CacheShaders(SP_PCD3D_SM5, EMaterialShaderPrecompileMode::Synchronous);
     TArray<TSharedPtr<FJsonValue>> Errors;
     for (const FString& Error : Resource.GetCompileErrors()) { Errors.Add(MakeShared<FJsonValueString>(Error)); }
     Response->SetArrayField(TEXT("shader_errors"), Errors);
     Require(Compiled && Errors.IsEmpty(), TEXT("Material shader compilation failed"));
+    DescribeShaderStatistics(Resource, Response);
 }
 
 static void DescribeMaterialGraph(UMaterial* Material, const FJson& Response);
-
 static void MaterialInstanceAction(const FJson& Request, const FJson& Response, bool Apply)
 {
     const FString Package = PackagePath(Request);
