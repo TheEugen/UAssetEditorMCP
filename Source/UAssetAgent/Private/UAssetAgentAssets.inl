@@ -48,6 +48,40 @@ static UObject* CreateReflectedAsset(const FString& Package, const FJson& Reques
 static void SaveStandaloneAsset(UObject* Asset, const FString& Package, const FString& Filename,
     const FString& Before, const FJson& Response);
 
+static void DescribeSlotGroups(const USkeleton* Skeleton, const FJson& Response)
+{
+    TArray<TSharedPtr<FJsonValue>> Groups;
+    for (const FAnimSlotGroup& Group : Skeleton->GetSlotGroups())
+    {
+        FJson Item = MakeShared<FJsonObject>();
+        Item->SetStringField(TEXT("group"), Group.GroupName.ToString());
+        TArray<TSharedPtr<FJsonValue>> Slots;
+        for (const FName Slot : Group.SlotNames) { Slots.Add(MakeShared<FJsonValueString>(Slot.ToString())); }
+        Item->SetArrayField(TEXT("slots"), Slots);
+        Groups.Add(JsonValue(Item));
+    }
+    Response->SetArrayField(TEXT("slot_groups"), Groups);
+}
+
+static bool EditSlotGroups(UObject* Asset, const FJson& Op)
+{
+    const FString Kind = String(Op, TEXT("op"));
+    if (Kind != TEXT("add_slot_group") && Kind != TEXT("add_slot")) { return false; }
+    USkeleton* Skeleton = Cast<USkeleton>(Asset);
+    Require(Skeleton != nullptr, Kind + TEXT(" requires a Skeleton"));
+    const bool AddGroup = Kind == TEXT("add_slot_group");
+    const FString Group = String(Op, TEXT("group"), AddGroup ? FString() : FAnimSlotGroup::DefaultGroupName.ToString(), AddGroup);
+    ValidName(Group);
+    if (AddGroup) { Require(Skeleton->AddSlotGroupName(FName(*Group)), TEXT("Slot group already exists: ") + Group); return true; }
+    const FString Slot = String(Op, TEXT("slot"));
+    ValidName(Slot);
+    Require(!Skeleton->ContainsSlotName(FName(*Slot)), TEXT("Slot already exists in group ") + Skeleton->GetSlotGroupName(FName(*Slot)).ToString());
+    Require(FName(*Group) == FAnimSlotGroup::DefaultGroupName || Skeleton->GetSlotGroups().ContainsByPredicate([&](const FAnimSlotGroup& Entry) { return Entry.GroupName == FName(*Group); }),
+        TEXT("Slot group not found, add it first: ") + Group);
+    Skeleton->SetSlotGroupName(FName(*Slot), FName(*Group));
+    return true;
+}
+
 static void ReflectedAssetAction(const FString& Action, const FJson& Request, const FJson& Response)
 {
     const FString Package = PackagePath(Request);
@@ -87,6 +121,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset)) { DescribeStaticMesh(Mesh, Response); }
         if (USkeletalMesh* Mesh = Cast<USkeletalMesh>(Asset)) { DescribeSkeletalMesh(Mesh, Response); }
         if (UTexture2D* Texture = Cast<UTexture2D>(Asset)) { DescribeTexture(Texture, Response); }
+        if (USkeleton* Skeleton = Cast<USkeleton>(Asset)) { DescribeSlotGroups(Skeleton, Response); }
         if (UAnimSequence* Sequence = Cast<UAnimSequence>(Asset)) { DescribeSequence(Sequence, Response); }
         if (UBlendSpace* Space = Cast<UBlendSpace>(Asset)) { DescribeBlendSpace(Space, Request, Response); }
         if (UAnimSequenceBase* Clip = Cast<UAnimSequenceBase>(Asset)) { DescribeNotifies(Clip, Response); }
@@ -205,7 +240,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             EditedOwnedObjects = true;
         }
         else if (Kind == TEXT("set_blend_space")) { SetBlendSpace(Cast<UBlendSpace>(Asset), Op); }
-        else if (!EditAnimation(Asset, Op, Response)) { EditAssetProperty(Asset, Op); }
+        else if (!EditSlotGroups(Asset, Op) && !EditAnimation(Asset, Op, Response)) { EditAssetProperty(Asset, Op); }
     }
     Response->RemoveField(TEXT("operation_index"));
     if (EditedOwnedObjects) { ValidateOwnedObjectEdits(Asset, Response); }

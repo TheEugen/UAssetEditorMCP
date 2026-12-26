@@ -6,6 +6,7 @@
 - Create UI, translucent, masked and other material domains with constants, coordinates, more math, Custom HLSL and any engine expression.
 - Give volumes a box, sphere or cylinder shape. Level inspection reports real bounds and warns about empty volumes.
 - Read ground heights and normals below x/y points of a map.
+- Add slot groups and slots to a skeleton.
 - Fixed actor and pin selectors for names of 22 letters, which were mistaken for a GUID.
 
 ## 2.6.0 (protocol 39)

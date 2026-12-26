@@ -533,6 +533,13 @@ In an animation pose graph, add the node with one or more branch-filter layers. 
 {"action":"asset_create","asset":"/Game/Animations/AM_Dodge","class":"/Script/Engine.AnimMontage","montage":{"sequence":"/Game/Animations/AS_Dodge","slot":"DefaultSlot"},"dry_run":true}
 ```
 
+A new skeleton has no slot groups except the default. `asset_inspect` on a Skeleton lists `slot_groups`. Add groups and slots with `asset_apply`. `group` defaults to `DefaultGroup`.
+
+```json
+{"op":"add_slot_group","group":"Layers"}
+{"op":"add_slot","slot":"UpperBody","group":"Layers"}
+```
+
 #### Montage and notify operations
 
 Use `blueprint_asset_inspect` for `notifies`, track names, instance properties and IDs. Supply operations on asset creation or via `blueprint_asset_apply`. Times and durations are seconds. For example, on a 1.5 second montage use the following array.
