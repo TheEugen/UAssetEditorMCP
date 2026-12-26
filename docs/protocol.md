@@ -401,6 +401,24 @@ Combine faces in a composite Font with `asset_create` or `asset_apply`. Use `"fa
 {"op":"remove_typeface","typeface":"ExtraBold"}
 ```
 
+#### Many files in one run
+
+`blueprint_import_batch` imports a list in a background process and returns a `run` id. Each item has a `type` (`static_mesh`, `skeletal_mesh`, `animation`, `texture` or `font`) and the fields of that import tool. Pass `items`, or `manifest` with a `.json` file and `manifest_sha256`.
+
+```json
+{"action":"import_batch","items":[
+  {"type":"static_mesh","source":"F:/pp-blender-agentic/r02/SM_Barrel.fbx","destination":"/Game/Props","replace":true},
+  {"type":"texture","source":"F:/pp-blender-agentic/r02/T_Barrel_ORM.png","asset":"/Game/Props/T_Barrel_ORM","kind":"masks"}]}
+{"action":"import_batch_status","run":"<run>"}
+{"action":"import_batch","run":"<run>","dry_run":false}
+```
+
+1. The default dry run checks every file and records its checksum and the revisions it would replace.
+2. Repeat with `run` and `dry_run:false` to import exactly those files. To skip the preview, supply `expected_revision` for each replacement.
+3. Poll `blueprint_import_batch_status`. It lists one line per asset with status, warnings, backups and errors, and the average time per asset.
+
+A failed item does not stop the others. Set `cancel:true` on the status call to stop before the next file. To continue a cancelled, stopped or interrupted run, call `import_batch` again with its `run` and `dry_run:false`. Finished items are skipped and failed items are tried again. With the live editor open, items are published in groups of up to 20.
+
 #### Replacements and recovery
 
 A new asset has a null preview revision. Existing assets require `replace:true` and the current `expected_revision` from inspection, including during preview. When importing several meshes use `expected_revisions` keyed by full package path for all existing outputs. A replacement keeps the same package and object path. Check `backups` for the original files.

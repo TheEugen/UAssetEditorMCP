@@ -148,7 +148,7 @@ static void ImportFontFace(const FJson& Request, const FJson& Response)
         Before = Revision(Filename);
         Response->SetStringField(TEXT("revision"), Before);
         Require(Replace, TEXT("Asset already exists: ") + Package);
-        Require(String(Request, TEXT("expected_revision")) == Before,
+        Require(Boolean(Request, TEXT("capture_revisions")) || String(Request, TEXT("expected_revision")) == Before,
             TEXT("Revision conflict: ") + Package);
         Face = Cast<UFontFace>(LoadExactAsset(Package));
         Require(Face != nullptr, TEXT("Replacement class mismatch. Expected a Font Face"));

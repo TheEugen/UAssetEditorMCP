@@ -1842,6 +1842,7 @@ static bool IsTypeDefinitionOperation(const FString& Kind);
 static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const FJson& Response);
 #include "UAssetAgentImports.inl"
 #include "UAssetAgentFonts.inl"
+#include "UAssetAgentImportBatch.inl"
 #include "UAssetAgentMeshLods.inl"
 #include "UAssetAgentAssets.inl"
 #include "UAssetAgentMaterials.inl"
@@ -1926,6 +1927,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         Action == TEXT("import_animation") || Action == TEXT("import_texture"))
     { ImportAction(Action, Request, Response); return; }
     if (Action == TEXT("import_font")) { ImportFontFace(Request, Response); return; }
+    if (Action == TEXT("import_items")) { ImportItems(Request, Response); return; }
     if (Action == TEXT("table_inspect")) { InspectTable(Request, Response); return; }
     if (Action == TEXT("trace_experience")) { TraceExperience(Request, Response); return; }
     if (Action == TEXT("search_assets")) { SearchAssets(Request, Response); return; }

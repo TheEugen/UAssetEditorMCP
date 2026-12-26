@@ -29,7 +29,7 @@ MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_s
                 "sequence_create", "sequence_apply"}
 LEVEL_READ = {"level_inspect", "level_ground"}
 MAP_WRITE = {"level_apply"}
-LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"import_font", "asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
+LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"import_items", "import_font", "asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
                              "import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
 DISK_QUERIES = frozenset(MOTION_READ | LEVEL_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
@@ -38,6 +38,10 @@ DISK_QUERIES = frozenset(MOTION_READ | LEVEL_READ | {"table_inspect", "trace_exp
 
 class AgentError(Exception):
     pass
+
+
+class WorkerStopped(AgentError):
+    """Unreal ended without a response, so some items may already be saved."""
 
 
 def read_json(text):
@@ -57,6 +61,7 @@ def is_project_package_path(path, *, allow_root=False):
 
 
 IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture", "import_font"}
+BATCH_CHUNK = 20
 MESH_FLAGS = ("convert_scene", "force_front_x", "auto_collision", "nanite", "lightmap_uvs")
 NORMAL_METHODS = ("import", "compute", "import_tangents")
 FONT_HINTING = ("Default", "Auto", "AutoLight", "Monochrome", "None")
@@ -249,6 +254,290 @@ def validate_world(request):
             raise AgentError(key + " must be a boolean")
 
 
+def batch_targets(item):
+    """Packages an item writes, as far as its request names them."""
+    if item["action"] != "import_static_mesh":
+        return [item["asset"].lower()]
+    if not item.get("combine_meshes", True) or "lods" in item:
+        return []
+    return [(item["destination"].rstrip("/") + "/" + Path(item["source"].replace("\\", "/")).stem).lower()]
+
+
+def batch_items(values, dry_run):
+    if not isinstance(values, list) or not 1 <= len(values) <= 5000:
+        raise AgentError("Supply 1 to 5000 items")
+    kinds = {action.removeprefix("import_"): action for action in IMPORT_ACTIONS}
+    items, seen = [], {}
+    for index, value in enumerate(values):
+        try:
+            if not isinstance(value, dict) or value.get("type") not in kinds:
+                raise AgentError("type must be one of " + ", ".join(sorted(kinds)))
+            if {"action", "dry_run", "index", "capture_revisions"} & value.keys():
+                raise AgentError("An item takes the import fields and type only")
+            item = {key: field for key, field in value.items() if key != "type"}
+            item["action"] = kinds[value["type"]]
+            known = {"expected_revision", "expected_revisions"} & item.keys()
+            check = dict(item)
+            if item.get("replace") is True and not known:
+                if not dry_run:
+                    raise AgentError("Preview the batch first, or supply expected_revision")
+                check["expected_revision"] = "0" * 40
+            validate_import(check)
+            for target in batch_targets(item):
+                if target in seen:
+                    raise AgentError(f"Same target as item {seen[target]}: {target}")
+                seen[target] = index
+        except AgentError as exc:
+            raise AgentError(f"Item {index}: {exc}") from exc
+        items.append(item)
+    return items
+
+
+class ImportBatch:
+    """A list of imports with its own process and a state file, so that a stopped run can continue."""
+
+    def __init__(self, saved, run):
+        if not isinstance(run, str) or not re.fullmatch("[0-9a-f]{32}", run):
+            raise AgentError("run must be the id returned by blueprint_import_batch")
+        self.run, self.folder = run, saved / "Batches" / run
+        self.progress, self.cancel = self.folder / "progress.jsonl", self.folder / "cancel"
+
+    def write(self, state):
+        temporary = self.folder / "state.tmp"
+        temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        for attempt in range(50):
+            try:
+                os.replace(temporary, self.folder / "state.json")
+                return
+            except PermissionError:  # A status query has the file open.
+                time.sleep(0.05)
+        raise AgentError("Cannot write batch state")
+
+    def read(self):
+        for attempt in range(50):
+            try:
+                return read_json((self.folder / "state.json").read_text(encoding="utf-8"))
+            except PermissionError:
+                time.sleep(0.05)
+            except OSError as exc:
+                raise AgentError("Batch not found: " + self.run) from exc
+        raise AgentError("Cannot read batch state")
+
+    def lock(self, timeout=0):
+        return project_lock(self.folder / "run.lock", timeout)
+
+    def active(self):
+        try:
+            with self.lock():
+                return False
+        except AgentError:
+            return True
+
+    def progress_lines(self):
+        if not self.progress.is_file():
+            return []
+        lines = []
+        for line in self.progress.read_text(encoding="utf-8").splitlines():
+            try:
+                lines.append(read_json(line))
+            except ValueError:  # Unreal stopped while writing the last line.
+                break
+        return lines
+
+    def recover(self, state):
+        """Count items that were saved before the run was interrupted."""
+        for line in self.progress_lines():
+            if state["items"][line["index"]]["status"] == "pending" and (line.get("saved") or not line["ok"]):
+                self.record(state["items"][line["index"]], line, True, state["dry_run"])
+
+    @staticmethod
+    def record(entry, result, saved, dry_run):
+        entry.pop("error", None)
+        entry["seconds"] = round(result.get("seconds", 0), 2)
+        entry["warnings"] = [text[:300] for text in result.get("warnings", [])][:5]
+        if not result["ok"]:
+            entry.update(status="failed", error=result.get("error", "Import failed"))
+            return
+        item = entry["item"]
+        if result.get("source_sha256"):
+            item["source_sha256"] = result["source_sha256"]
+        packages = {r["package"]: r.get("revision") for r in result.get("meshes", [result]) if r.get("package")}
+        entry["packages"] = packages
+        if dry_run:
+            entry["status"] = "checked"
+            if item.get("replace"):
+                if item["action"] == "import_static_mesh":
+                    item.pop("expected_revision", None)
+                    item["expected_revisions"] = {name: value for name, value in packages.items() if value}
+                else:
+                    item["expected_revision"] = result["revision"]
+        elif saved:
+            entry.update(status="done", backups=list(result.get("backups", {}).values()))
+
+    def work(self, client):
+        """Runs in its own process. Imports every item that is not done."""
+        with self.lock(10):
+            state = self.read()
+            dry_run = state["dry_run"]
+            self.recover(state)
+            state.update(status="running", pid=os.getpid(), started=time.time(), error=None)
+            self.write(state)
+            queue = [i for i, entry in enumerate(state["items"]) if entry["status"] == "pending"]
+            chunks = [queue[i:i + BATCH_CHUNK] for i in range(0, len(queue), BATCH_CHUNK)]
+            try:
+                while chunks and not self.cancel.exists():
+                    chunk = chunks.pop(0)
+                    state["current"] = chunk
+                    self.write(state)
+                    self.progress.unlink(missing_ok=True)
+                    rest = self.run_chunk(client, state, chunk, dry_run)
+                    state["current"] = []
+                    self.write(state)
+                    chunks[:0] = rest
+                state["status"] = "cancelled" if self.cancel.exists() and any(
+                    entry["status"] == "pending" for entry in state["items"]) else "finished"
+            except (AgentError, OSError, ValueError, KeyError) as exc:
+                state.update(status="stopped", error=str(exc))
+            state["current"] = []
+            state["elapsed"] = state.get("elapsed", 0) + time.time() - state["started"]
+            self.progress.unlink(missing_ok=True)
+            self.write(state)
+
+    def run_chunk(self, client, state, chunk, dry_run):
+        """Import one group in one Unreal process. Returns the groups to try again."""
+        entries = state["items"]
+        items = [dict(entries[i]["item"], index=i, capture_revisions=dry_run) for i in chunk]
+        request = dict(action="import_items", batch=self.run, items=items, dry_run=dry_run)
+        try:
+            response = client.execute(request)
+        except WorkerStopped as exc:
+            # Items saved before Unreal stopped are in the progress file. The next one stopped it.
+            lines = self.progress_lines()
+            for line in lines:
+                if dry_run or line.get("saved") or not line["ok"]:
+                    self.record(entries[line["index"]], line, True, dry_run)
+            culprit = chunk[len(lines)] if len(lines) < len(chunk) else None
+            if culprit is not None:
+                entries[culprit].update(status="failed", error=str(exc))
+            rest = [i for i in chunk if entries[i]["status"] == "pending"]
+            return [rest] if rest and culprit is not None else [[i] for i in rest]
+        state["runs"] = state.get("runs", []) + [response["logs"]] if "logs" in response else state.get("runs", [])
+        results = response.get("items")
+        if not isinstance(results, list):
+            raise AgentError(response.get("error", "Batch worker failed"))
+        if not response["ok"]:
+            if response.get("saved") or response.get("save_attempted"):
+                raise AgentError(response.get("error", "Publication failed"))
+            for line in results:
+                if not line["ok"]:
+                    self.record(entries[line["index"]], line, False, dry_run)
+            good = [line["index"] for line in results if line["ok"]]
+            if len(good) == 1:
+                entries[good[0]].update(status="failed", error=response.get("error", "Publication failed"))
+                return []
+            return [[i] for i in good]
+        for line in results:
+            if response.get("live_editor") and not dry_run:
+                backups = response.get("backups", {})
+                line["backups"] = {name: backups[name] for name in line.get("staged", {}) if name in backups}
+            self.record(entries[line["index"]], line, response.get("saved") or line.get("saved"), dry_run)
+        return []
+
+    def status(self):
+        state = self.read()
+        running = self.active()
+        if state["status"] in {"running", "starting"} and not running:
+            # The starting process takes the lock a moment after launch.
+            if state["status"] == "running" or time.time() - state["launched"] > 30:
+                state["status"] = "interrupted"
+                self.recover(state)
+        entries = state["items"]
+        counts = {}
+        for entry in entries:
+            counts[entry["status"]] = counts.get(entry["status"], 0) + 1
+        finished = [entry["seconds"] for entry in entries if entry["status"] in {"done", "checked"}]
+        lines = []
+        for index, entry in enumerate(entries):
+            line = dict(index=index, type=entry["item"]["action"].removeprefix("import_"), status=entry["status"],
+                        target=", ".join(entry.get("packages") or batch_targets(entry["item"]) or [entry["item"]["destination"]]))
+            line.update({key: entry[key] for key in ("error", "warnings", "backups", "seconds") if entry.get(key)})
+            lines.append(line)
+        result = dict(ok=True, saved=counts.get("done", 0) > 0, run=self.run, status=state["status"], dry_run=state["dry_run"],
+                      total=len(entries), counts=counts, state_file=str(self.folder / "state.json"))
+        elapsed = state.get("elapsed", 0) + (time.time() - state["started"] if state["status"] == "running" else 0)
+        if finished:
+            result.update(average_import_seconds=round(sum(finished) / len(finished), 2),
+                          average_total_seconds=round(elapsed / len(finished), 2))
+        if state["status"] == "running" and state.get("current"):
+            result["in_current_group"] = f"{len(self.progress_lines())} of {len(state['current'])}"
+        if state.get("error"):
+            result["error"] = state["error"]
+        if len(lines) > 200:
+            result["items_omitted"] = "Showing failed items only. state_file has all items."
+            lines = [line for line in lines if line["status"] == "failed"][:200]
+        return dict(result, items=lines)
+
+    def start(self, client, state):
+        self.cancel.unlink(missing_ok=True)
+        state.update(status="starting", launched=time.time())
+        self.write(state)
+        command = [sys.executable, str(Path(__file__).resolve()), "--project", str(client.project), "--engine", str(client.editor),
+                   "--timeout", str(max(client.timeout, 3600)), "--lock-timeout", "3600", "import-batch", self.run]
+        with (self.folder / "runner.log").open("ab") as log:
+            subprocess.Popen(command, cwd=client.project.parent, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0, start_new_session=os.name != "nt")
+
+
+def import_batch_command(client, request):
+    if request["action"] == "import_batch_status":
+        batch = ImportBatch(client.saved, request.get("run"))
+        batch.read()
+        if request.get("cancel") is True:
+            batch.cancel.touch()
+        return batch.status()
+    dry_run = request.get("dry_run", True)
+    if not isinstance(dry_run, bool):
+        raise AgentError("dry_run must be a boolean")
+    if sum(key in request for key in ("run", "items", "manifest")) != 1:
+        raise AgentError("Supply exactly one of items, manifest or run")
+    if "run" in request:
+        batch = ImportBatch(client.saved, request["run"])
+        state = batch.read()
+        if batch.active() or (state["status"] == "starting" and time.time() - state["launched"] < 30):
+            raise AgentError("This batch is already running")
+        if state["dry_run"] and not dry_run:
+            state["elapsed"] = 0
+        elif dry_run and not state["dry_run"]:
+            raise AgentError("This batch already imports. Continue it with dry_run false")
+        for entry in state["items"]:
+            known = {"expected_revision", "expected_revisions"} & entry["item"].keys()
+            # An import tries failed items again, unless their replacement was never checked.
+            if entry["status"] != "done" and (dry_run or known or not entry["item"].get("replace")):
+                entry["status"] = "pending"
+        state["dry_run"] = dry_run
+    else:
+        values = request.get("items")
+        if "manifest" in request:
+            path = request["manifest"]
+            if not isinstance(path, str) or not path.lower().endswith(".json") or not Path(path).is_absolute() or not Path(path).is_file():
+                raise AgentError("manifest must be an absolute path to a .json file")
+            if Path(path).stat().st_size > 64 * 1024 * 1024:
+                raise AgentError("manifest exceeds 64 MiB")
+            data = Path(path).read_bytes()
+            if hashlib.sha256(data).hexdigest() != str(request.get("manifest_sha256", "")).lower():
+                raise AgentError("manifest requires a matching manifest_sha256")
+            values = read_json(data.decode("utf-8-sig"))
+            if isinstance(values, dict):
+                values = values.get("items")
+        items = batch_items(values, dry_run)
+        batch = ImportBatch(client.saved, uuid.uuid4().hex)
+        batch.folder.mkdir(parents=True)
+        state = dict(dry_run=dry_run, items=[dict(status="pending", item=item) for item in items])
+    batch.start(client, state)
+    return dict(ok=True, saved=False, run=batch.run, status="starting", dry_run=dry_run, total=len(state["items"]),
+                next="Poll blueprint_import_batch_status. After a preview, pass run with dry_run false to import.")
+
+
 def validate_lod_regeneration(op):
     percentages = op.get("triangle_percentages")
     if not isinstance(percentages, list) or not 1 <= len(percentages) <= 7 or any(
@@ -271,7 +560,7 @@ def validate_request(request):
     action = request.get("action")
     if "repair" in request and (action != "apply" or not isinstance(request["repair"], bool)):
         raise AgentError("repair must be a boolean on apply")
-    if not isinstance(action, str) or action not in IMPORT_ACTIONS | MOTION_READ | MOTION_WRITE | LEVEL_READ | MAP_WRITE | {"table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "material_create", "references", "find_path", "replace_references", "move_asset"}:
+    if not isinstance(action, str) or action not in IMPORT_ACTIONS | MOTION_READ | MOTION_WRITE | LEVEL_READ | MAP_WRITE | {"import_items", "table_inspect", "duplicate_asset", "trace_experience", "search_assets", "diff", "list", "inspect", "functions", "apply", "create", "compile", "components", "redirectors", "delete_asset", "fixup_redirectors", "asset_inspect", "asset_apply", "asset_create", "material_inspect", "material_apply", "material_create", "references", "find_path", "replace_references", "move_asset"}:
         raise AgentError("Unknown action; read blueprint_protocol for supported actions")
     if action in {"sequence_apply", "sequence_create"}:
         operations = request.get("operations")
@@ -681,6 +970,10 @@ class Client:
             if len(json.dumps(request, allow_nan=False).encode("utf-8")) > MAX_REQUEST_BYTES:
                 raise AgentError("Request exceeds 4 MiB")
             return self.draft_command(request)
+        if isinstance(request, dict) and request.get("action") in ("import_batch", "import_batch_status"):
+            if len(json.dumps(request, allow_nan=False).encode("utf-8")) > MAX_REQUEST_BYTES:
+                raise AgentError("Request exceeds 4 MiB. Use manifest")
+            return import_batch_command(self, request)
         validate_request(request)
         with project_lock(self.saved / "project.lock", self.lock_timeout):
             action = request["action"]
@@ -743,7 +1036,7 @@ class Client:
             if response.get("saved") or response.get("protocol_version") != PROTOCOL_VERSION:
                 raise AgentError("Unexpected live worker response. Inspect before retrying.")
             if not response.get("staged"):
-                if action in {"replace_references", "fixup_redirectors", "level_apply"}:
+                if action in {"replace_references", "fixup_redirectors", "level_apply", "import_items"}:
                     return response
                 raise AgentError("Worker produced no live publication plan")
             if live_inbox(self.project, self.saved) != inbox:
@@ -819,13 +1112,13 @@ class Client:
         except subprocess.TimeoutExpired as exc:
             if mesh_capture:
                 raise AgentError(f"Mesh rendering timed out. Omit mesh for skeletal capture. Logs: {run_dir}") from exc
-            raise AgentError(f"Unreal timed out. Inspect the asset and logs before retrying; save state is unknown. Logs: {run_dir}") from exc
+            raise WorkerStopped(f"Unreal timed out. Inspect the asset and logs before retrying; save state is unknown. Logs: {run_dir}") from exc
         except OSError as exc:
             raise AgentError(f"Cannot launch Unreal: {exc}. Logs: {run_dir}") from exc
         if not response_path.is_file():
             if mesh_capture:
                 raise AgentError(f"Mesh rendering unavailable. Omit mesh for skeletal capture. Inspect {run_dir}")
-            raise AgentError(f"Unreal exited with code {result.returncode} without a response. Build/enable UAssetAgent and inspect {run_dir}")
+            raise WorkerStopped(f"Unreal exited with code {result.returncode} without a response. Build/enable UAssetAgent and inspect {run_dir}")
         try:
             response = read_json(response_path.read_text(encoding="utf-8-sig"))
         except (ValueError, UnicodeError) as exc:
@@ -938,6 +1231,15 @@ def tool_definitions():
         ("blueprint_import_font", "Import a TTF or OTF as a Font Face. Replacing keeps the asset, its references and its settings. Defaults to a dry run. Edit composite Fonts with blueprint_asset_create and blueprint_asset_apply.",
          {**import_fields, "asset": asset, "hinting": {"type": "string", "enum": list(FONT_HINTING)},
           "loading_policy": {"type": "string", "enum": list(FONT_LOADING)}}, ["source", "asset"]),
+        ("blueprint_import_batch", "Import many files in a background run. Start with items or a manifest file. The default dry run checks every item and records its revision. Then pass run with dry_run false to import, or to continue a stopped run. Failed items do not stop the others.", {
+            "items": {"type": "array", "maxItems": 5000, "items": {"type": "object", "required": ["type", "source"], "properties": {
+                "type": {"type": "string", "enum": sorted(a.removeprefix("import_") for a in IMPORT_ACTIONS)}}},
+                "description": "Each item takes the fields of blueprint_import_<type>, without dry_run."},
+            "manifest": {"type": "string", "description": "Absolute .json file with an items array."},
+            "manifest_sha256": import_fields["source_sha256"],
+            "run": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "dry_run": {"type": "boolean", "default": True}}, []),
+        ("blueprint_import_batch_status", "Read the progress of a batch import, with one line per asset, or cancel it. A cancelled run stops before its next file and can continue later.",
+         {"run": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "cancel": {"type": "boolean", "default": False}}, ["run"]),
         ("blueprint_table_inspect", "Inspect DataTable row schema and names, or read one named row. Use add_table_row or patch_table_row in blueprint_asset_apply.",
          {"asset": asset, "row": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
           "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, ["asset"]),
@@ -1224,6 +1526,8 @@ def main(argv=None):
     run = sub.add_parser("run", help="Execute a JSON request file; use - for stdin")
     run.add_argument("request")
     run.add_argument("--dry-run", action="store_true")
+    batch = sub.add_parser("import-batch", help=argparse.SUPPRESS)
+    batch.add_argument("batch")
     sub.add_parser("mcp", help="Serve MCP over stdin/stdout")
     args = parser.parse_args(argv)
     try:
@@ -1236,6 +1540,9 @@ def main(argv=None):
                     serve_mcp(client)
                 finally:
                     client.close_draft()
+                return 0
+            if args.command == "import-batch":
+                ImportBatch(client.saved, args.batch).work(client)
                 return 0
             if args.command == "run":
                 text = sys.stdin.read(MAX_REQUEST_BYTES + 1) if args.request == "-" else Path(args.request).read_text(encoding="utf-8-sig")

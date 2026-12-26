@@ -572,6 +572,8 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     const bool Fbx = Animation || MeshImport || Skeletal;
     const bool Dry = Boolean(Request, TEXT("dry_run"), true);
     const bool Replace = Boolean(Request, TEXT("replace"));
+    // A batch preview reports the revisions that its import run must match.
+    const bool Capture = Dry && Boolean(Request, TEXT("capture_revisions"));
     bool Combine = Boolean(Request, TEXT("combine_meshes"), true);
     const bool FromFile = Request->HasField(TEXT("lods"));
     Require(!FromFile || (MeshImport && String(Request, TEXT("lods")) == TEXT("from_file")), TEXT("Expected lods: from_file on a static mesh"));
@@ -718,9 +720,9 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
             Item.Before = Revision(Item.Filename);
             Item.Result->SetStringField(TEXT("revision"), Item.Before);
             Require(Replace, TEXT("Asset already exists: ") + Item.Package);
-            const FString RevisionKey = Request->HasField(TEXT("expected_revision")) ?
+            const FString RevisionKey = Capture ? FString() : Request->HasField(TEXT("expected_revision")) ?
                 String(Request, TEXT("expected_revision")) : String(Expected, *Item.Package);
-            Require(RevisionKey == Item.Before, TEXT("Revision conflict: ") + Item.Package);
+            Require(Capture || RevisionKey == Item.Before, TEXT("Revision conflict: ") + Item.Package);
             MaintenanceFile(FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get(), Item.Package);
             Item.Previous = LoadExactAsset(Item.Package);
             Require(Item.Previous->GetClass() == Type, TEXT("Replacement class mismatch"));
@@ -795,7 +797,7 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     }
     Require(Groups.IsEmpty(), TEXT("FBX LodGroup did not match an imported mesh"));
     Require(UsedSlots.Num() == Materials->Values.Num(), TEXT("Unknown material slot in materials"));
-    Require((Replace == (Replaced > 0)) && (Request->HasField(TEXT("expected_revision")) ? Replaced == 1 : Replaced == Expected->Values.Num()),
+    Require((Replace == (Replaced > 0)) && (Capture || (Request->HasField(TEXT("expected_revision")) ? Replaced == 1 : Replaced == Expected->Values.Num())),
         TEXT("replace and expected revisions must match existing outputs"));
     Require(GWarn->GetNumErrors() == Errors, TEXT("Errors during import, nothing saved"));
     if (!Dry) { PublishImports(Outputs, Scratch / TEXT("packages"), Response); }
