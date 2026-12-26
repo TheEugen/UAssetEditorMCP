@@ -27,7 +27,7 @@ MOTION_READ = {"animation_ik_inspect", "animation_pie", "sequence_preview", "ani
                "animation_validate", "animation_capture_frames", "sequence_inspect"}
 MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_sequence", "animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
                 "sequence_create", "sequence_apply"}
-LEVEL_READ = {"level_inspect"}
+LEVEL_READ = {"level_inspect", "level_ground"}
 MAP_WRITE = {"level_apply"}
 LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
@@ -224,6 +224,20 @@ def validate_material_create(request):
         check_link(link)
 
 
+def validate_world(request):
+    action = request["action"]
+
+    def points(value, sizes, limit):
+        return isinstance(value, list) and len(value) <= limit and all(
+            isinstance(p, list) and len(p) == sizes and all(type(v) in (int, float) and math.isfinite(v) for v in p) for p in value)
+
+    if action == "level_ground" and not (request.get("points") and points(request["points"], 2, 10000)):
+        raise AgentError("points requires 1 to 10000 [x, y] lists")
+    for key in ("landscape_only",):
+        if key in request and not isinstance(request[key], bool):
+            raise AgentError(key + " must be a boolean")
+
+
 def validate_lod_regeneration(op):
     percentages = op.get("triangle_percentages")
     if not isinstance(percentages, list) or not 1 <= len(percentages) <= 7 or any(
@@ -269,6 +283,8 @@ def validate_request(request):
         validate_import(request)
     if action == "material_create":
         validate_material_create(request)
+    if action in LEVEL_READ | MAP_WRITE:
+        validate_world(request)
     if action == "diff":
         for key in ("a", "b"):
             source = request.get(key)
@@ -666,10 +682,22 @@ class Client:
                 if action not in DISK_QUERIES or action == "animation_pie":
                     require_editor_closed(self.project)
                 response = self._commandlet(request)
+            if action in LEVEL_READ and response["ok"]:
+                self._report_unsaved(request["asset"], response)
             if action == "asset_apply" and response["ok"] and response.get("saved") and any(
                     op["op"] == "regenerate_lods" for op in request["operations"]):
                 self._verify_saved_lods(request["asset"], response)
             return response
+
+    def _report_unsaved(self, asset, response):
+        """Queries read the saved map. Say whether an open editor holds a newer one."""
+        try:
+            inbox = live_inbox(self.project, self.saved)
+            if inbox:
+                reply = live_exchange(inbox, dict(action="live_dirty", asset=asset), 10)
+                response["editor_has_unsaved_changes"] = reply["editor_dirty"] if reply["ok"] else None
+        except (AgentError, OSError, KeyError):
+            response["editor_has_unsaved_changes"] = None
 
     def _verify_saved_lods(self, asset, response):
         # A fresh process reads the published package even when the editor is open.
@@ -866,6 +894,7 @@ def tool_definitions():
     mesh_options.update(uniform_scale={"type": "number", "minimum": 1.17549436e-38, "maximum": 3.40282346e38, "default": 1},
                         normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
     revision = {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+    vector = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
     specs = [
         ("blueprint_import_animation", "Import one FBX animation take on an existing project skeleton, without importing a mesh. The response lists takes.",
          dict(import_fields, asset=asset, skeleton=asset, take={"type": "string"}, start_frame={"type": "integer"}, end_frame={"type": "integer"},
@@ -947,6 +976,10 @@ def tool_definitions():
             "asset": asset, "expected_revision": revision,
             "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
             "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),
+        ("blueprint_level_ground", "Read ground height, surface normal and hit actor below x/y points of a saved map. The landscape is reported separately, so props never hide it.", {
+            "asset": asset, "points": {"type": "array", "minItems": 1, "maxItems": 10000, "items": dict(vector, minItems=2, maxItems=2)},
+            "landscape_only": {"type": "boolean", "default": False}, "top": {"type": "number", "default": 500000},
+            "bottom": {"type": "number", "default": -500000}}, ["asset", "points"]),
         ("blueprint_references", "Read package dependents or dependencies from Unreal's Asset Registry. Can traverse recursively and include soft references.", {
             "asset": asset, "direction": {"type": "string", "enum": ["referencers", "dependencies"], "default": "referencers"},
             "recursive": {"type": "boolean", "default": False}, "include_soft": {"type": "boolean", "default": True}}, ["asset"]),

@@ -116,6 +116,7 @@
 #include "Components/BrushComponent.h"
 #include "Engine/Polys.h"
 #include "GameFramework/Volume.h"
+#include "Landscape.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "MaterialShared.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
@@ -1842,6 +1843,7 @@ static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const
 #include "UAssetAgentMaterials.inl"
 #include "UAssetAgentMaterialGraph.inl"
 #include "UAssetAgentLevels.inl"
+#include "UAssetAgentWorldQueries.inl"
 #include "UAssetAgentReferences.inl"
 #include "UAssetAgentReplaceReferences.inl"
 #include "UAssetAgentMove.inl"
@@ -1909,6 +1911,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         Action.RightChopInline(6);
         Request->SetStringField(TEXT("action"), Action);
     }
+    if (Action == TEXT("level_ground")) { GroundAction(Request, Response); return; }
     if (Action.StartsWith(TEXT("animation_")) || Action.StartsWith(TEXT("sequence_")))
     {
         Require(!Directory.IsEmpty(), TEXT("Motion requires worker isolation"));

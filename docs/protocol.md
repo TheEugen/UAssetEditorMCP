@@ -1441,6 +1441,16 @@ Volumes such as `/Script/NavigationSystem.NavMeshBoundsVolume`, `/Script/Engine.
 
 `blueprint_level_inspect` returns `has_shape` and the real `bounds` of each volume. A volume without a shape has a `warning`.
 
+### Ground heights
+
+`blueprint_level_ground` takes up to 10000 `[x, y]` points and returns for each the first `hit` from above and the `landscape` below it, with `z`, `normal`, actor and component. A tree or roof therefore never hides the ground. Set `landscape_only:true` to skip `hit`. The trace runs from `top` to `bottom`, by default 500000 to -500000 cm.
+
+```json
+{"action":"level_ground","asset":"/Game/Maps/Harbor","points":[[112800,50600],[39000,-105400]]}
+```
+
+Map queries read the saved map. With the live editor connected, `editor_has_unsaved_changes` tells you if the open map is newer.
+
 ## Asset references (protocol 5)
 
 `blueprint_references` returns the sorted package paths in `references`.

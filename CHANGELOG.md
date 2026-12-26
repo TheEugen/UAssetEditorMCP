@@ -5,6 +5,7 @@
 - Edit saved master materials: add, change, connect and delete nodes, set material settings or rebuild the graph. Inspection returns all node values including sampler settings and Custom code. Failed shaders are never saved. Results include instruction and sampler counts.
 - Create UI, translucent, masked and other material domains with constants, coordinates, more math, Custom HLSL and any engine expression.
 - Give volumes a box, sphere or cylinder shape. Level inspection reports real bounds and warns about empty volumes.
+- Read ground heights and normals below x/y points of a map.
 - Fixed actor and pin selectors for names of 22 letters, which were mistaken for a GUID.
 
 ## 2.6.0 (protocol 39)

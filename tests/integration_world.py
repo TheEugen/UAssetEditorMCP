@@ -1,4 +1,4 @@
-"""Shape volumes in a disposable UE 5.4.4 project."""
+"""Shape volumes and read ground heights in a disposable UE 5.4.4 project."""
 import argparse
 from pathlib import Path
 import shutil
@@ -62,6 +62,7 @@ def main():
         dict(op="set_tags", actor="GD_Landmark_PirateKing", tags=["Found"])])
     actors = {a["name"]: a for a in request("level_inspect", asset=level)["actors"]}
     assert near(actors["Empty"]["bounds"]["size"], [500, 600, 700]) and actors["Empty"]["transform"]["scale"] == [1, 1, 1]
+    request("level_ground", asset=level, points=[[0, 0]])
     print("PASS")
 
 

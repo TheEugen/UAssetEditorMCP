@@ -38,8 +38,18 @@ static void CheckLiveTarget(const FString& Package, const FString& Filename, boo
 
 static void LiveRequest(const FJson& Request, const FJson& Response)
 {
-    RequireEditorIdle();
     const FString Action = String(Request, TEXT("action"));
+    if (Action == TEXT("live_dirty"))
+    {
+        const FString Map = PackagePath(Request);
+        const FString External = ULevel::GetExternalActorsPath(Map) + TEXT("/");
+        bool Dirty = false;
+        for (TObjectIterator<UPackage> It; It && !Dirty; ++It)
+        { Dirty = It->IsDirty() && (It->GetName() == Map || It->GetName().StartsWith(External)); }
+        Response->SetBoolField(TEXT("editor_dirty"), Dirty);
+        return;
+    }
+    RequireEditorIdle();
     if (Action == TEXT("live_check")) { return; }
     if (Action == TEXT("live_publish")) { PublishLiveBatch(Request, Response); return; }
     const FString Package = PackagePath(Request);
