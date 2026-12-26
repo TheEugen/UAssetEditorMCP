@@ -44,6 +44,16 @@ class WorldTests(Base):
         self.refuse("revision", dict(action="navigation_build", asset="/Game/Map"))
         self.refuse("require_navigation", dict(build, require_navigation=1))
 
+    def test_landscape_save_renders(self):
+        request = dict(action="landscape_import", asset="/Game/Map", expected_revision="a" * 40, source="C:/h.png", source_sha256="b" * 64)
+        for dry_run in (True, False):
+            with patch.object(agent.subprocess, "run") as run, self.assertRaises(agent.WorkerStopped):
+                run.return_value.returncode = 3
+                self.client._commandlet(dict(request, dry_run=dry_run))
+            command = run.call_args.args[0]
+            self.assertEqual("-NullRHI" in command, dry_run)
+            self.assertEqual("-AllowCommandletRendering" in command, not dry_run)
+
     def test_map_reads_report_unsaved_changes(self):
         with patch.object(self.client, "_commandlet", side_effect=lambda r: dict(ok=True, logs="x")), \
                 patch.object(agent, "live_inbox", return_value=self.root), \

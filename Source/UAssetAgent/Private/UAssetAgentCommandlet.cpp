@@ -116,7 +116,14 @@
 #include "Components/BrushComponent.h"
 #include "Engine/Polys.h"
 #include "GameFramework/Volume.h"
+#include "IImageWrapper.h"
+#include "IImageWrapperModule.h"
 #include "Landscape.h"
+#include "LandscapeComponent.h"
+#include "LandscapeDataAccess.h"
+#include "LandscapeEdit.h"
+#include "LandscapeInfo.h"
+#include "LandscapeLayerInfoObject.h"
 #include "NavigationSystem.h"
 #include "NavMesh/NavMeshBoundsVolume.h"
 #include "NavMesh/RecastNavMesh.h"
@@ -1852,6 +1859,7 @@ static void EditTypeDefinitionAction(UObject* Asset, const FJson& Request, const
 #include "UAssetAgentMaterialGraph.inl"
 #include "UAssetAgentLevels.inl"
 #include "UAssetAgentWorldQueries.inl"
+#include "UAssetAgentLandscape.inl"
 #include "UAssetAgentReferences.inl"
 #include "UAssetAgentReplaceReferences.inl"
 #include "UAssetAgentMove.inl"
@@ -1922,6 +1930,8 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
     if (Action == TEXT("level_ground")) { GroundAction(Request, Response); return; }
     if (Action == TEXT("navigation_build") || Action == TEXT("navigation_test"))
     { NavigationAction(Request, Response, Action == TEXT("navigation_build")); return; }
+    if (Action == TEXT("landscape_inspect") || Action == TEXT("landscape_import"))
+    { LandscapeAction(Request, Response, Action == TEXT("landscape_import")); return; }
     if (Action.StartsWith(TEXT("animation_")) || Action.StartsWith(TEXT("sequence_")))
     {
         Require(!Directory.IsEmpty(), TEXT("Motion requires worker isolation"));

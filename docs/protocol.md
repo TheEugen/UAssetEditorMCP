@@ -1505,6 +1505,19 @@ Map queries read the saved map. With the live editor connected, `editor_has_unsa
 
 `extent` is the search distance around each point, by default `[150,150,300]`. Each path reports `reachable`, `partial` and `length_cm`. The response lists navigation data and volumes, and warns about volumes without a shape. World Partition maps cannot be built with this tool.
 
+### Landscapes
+
+`blueprint_landscape_inspect` returns each landscape's `resolution`, transform, height range, material, edit layers and paint layers.
+
+`blueprint_landscape_import` writes a 16-bit grayscale PNG into one edit layer. The source must be in an import folder and match `source_sha256`, and its size must match `resolution`. A pixel value of 32768 is the height of the actor. One step is 1/128 cm times the Z scale. The dry run reports the lowest and highest point, `changed_percent` and `largest_change_cm`. The material, paint layers, other edit layers and position stay the same.
+
+```json
+{"action":"landscape_import","asset":"/Game/Maps/Harbor","expected_revision":"<revision>","layer":"Layer",
+ "source":"F:/pp-blender-agentic/Harbor/Heightmap.png","source_sha256":"<64 digits>","dry_run":true}
+```
+
+Saving needs a graphics card, because Unreal merges edit layers on the GPU. The first save compiles the map's shaders and can take more than 20 minutes on a large map, so raise the client's `--timeout`. `vertices_overridden_by_other_layers` counts places where another edit layer, for example a water brush, changes the final height.
+
 ## Asset references (protocol 5)
 
 `blueprint_references` returns the sorted package paths in `references`.

@@ -27,8 +27,8 @@ MOTION_READ = {"animation_ik_inspect", "animation_pie", "sequence_preview", "ani
                "animation_validate", "animation_capture_frames", "sequence_inspect"}
 MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_sequence", "animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
                 "sequence_create", "sequence_apply"}
-LEVEL_READ = {"level_inspect", "level_ground", "navigation_test"}
-MAP_WRITE = {"level_apply", "navigation_build"}
+LEVEL_READ = {"level_inspect", "level_ground", "navigation_test", "landscape_inspect"}
+MAP_WRITE = {"level_apply", "navigation_build", "landscape_import"}
 LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"import_items", "import_font", "asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
                              "import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
@@ -260,6 +260,8 @@ def validate_world(request):
             raise AgentError("Supply points or paths")
         if "extent" in request and not points([request["extent"]], 3, 1):
             raise AgentError("extent requires [x, y, z]")
+    if action == "landscape_import" and not all(isinstance(request.get(k), str) for k in ("source", "source_sha256")):
+        raise AgentError("landscape_import requires source and source_sha256")
     for key in ("landscape_only", "require_navigation"):
         if key in request and not isinstance(request[key], bool):
             raise AgentError(key + " must be a boolean")
@@ -1047,7 +1049,7 @@ class Client:
             if response.get("saved") or response.get("protocol_version") != PROTOCOL_VERSION:
                 raise AgentError("Unexpected live worker response. Inspect before retrying.")
             if not response.get("staged"):
-                if action in {"replace_references", "fixup_redirectors", "level_apply", "import_items"}:
+                if action in {"replace_references", "fixup_redirectors", "level_apply", "landscape_import", "import_items"}:
                     return response
                 raise AgentError("Worker produced no live publication plan")
             if live_inbox(self.project, self.saved) != inbox:
@@ -1111,6 +1113,9 @@ class Client:
                 command.extend(["-UAssetAgentPlayback", "-NoAutoSave", "-NoSound", "-NoSteam"])
             if (action == "animation_pie" and "capture" in request) or (action == "sequence_preview" and "render" in request):
                 command.remove("-NullRHI")
+        if action == "landscape_import" and request.get("dry_run") is False:
+            # Unreal merges landscape edit layers on the GPU.
+            command[command.index("-NullRHI")] = "-AllowCommandletRendering"
         try:
             with (run_dir / "process.log").open("wb") as output:
                 if action == "animation_draft_worker":
@@ -1318,6 +1323,13 @@ def tool_definitions():
             "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision"]),
         ("blueprint_navigation_test", "Test a saved map's navigation: is there navigation near each point, and is there a path between each pair and how long is it?",
          {"asset": asset, **navigation}, ["asset"]),
+        ("blueprint_landscape_inspect", "Inspect a map's landscapes: size, transform, height range, edit layers, material and paint layers.",
+         {"asset": asset, "landscape": {"type": "string", "description": "Actor name, label or GUID."}}, ["asset"]),
+        ("blueprint_landscape_import", "Import a 16-bit grayscale PNG heightmap into a landscape edit layer. The resolution must match. Defaults to a dry run, which reports the height range and how much changes.", {
+            "asset": asset, "expected_revision": revision, "landscape": {"type": "string", "description": "Required if the map has several."},
+            "layer": {"type": "string", "description": "Edit layer name. Required if the landscape has edit layers."},
+            "source": import_fields["source"], "source_sha256": import_fields["source_sha256"],
+            "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "source", "source_sha256"]),
         ("blueprint_references", "Read package dependents or dependencies from Unreal's Asset Registry. Can traverse recursively and include soft references.", {
             "asset": asset, "direction": {"type": "string", "enum": ["referencers", "dependencies"], "default": "referencers"},
             "recursive": {"type": "boolean", "default": False}, "include_soft": {"type": "boolean", "default": True}}, ["asset"]),

@@ -10,6 +10,7 @@
 - Import fonts and edit composite Fonts.
 - Import many meshes, textures, animations and fonts in a background run that can be cancelled and continued.
 - Build and test navigation.
+- Inspect landscapes and import 16-bit heightmaps into an edit layer.
 - Fixed actor and pin selectors for names of 22 letters, which were mistaken for a GUID.
 
 ## 2.6.0 (protocol 39)
