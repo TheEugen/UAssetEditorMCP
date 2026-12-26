@@ -197,7 +197,7 @@ def check_editing_extensions(client, request, folder):
     native = request({"action": "create", "asset": native_asset, "parent_class": "/Script/Engine.Character", "operations": []})
     components = request({"action": "components", "asset": native_asset})
     check(components["revision"] == native["revision"] and "blueprint" not in components, "Component inspection lost revision or returned graphs")
-    capsule = next(c for c in components["components"] if c["id"] == "native:CapsuleComponent")
+    capsule = next(c for c in components["components"] if c["id"] == "native:CollisionCylinder")
     native_file = client.project.parent / "Content" / (native_asset.removeprefix("/Game/") + ".uasset")
     native_before = native_file.read_bytes()
     component_edit = {"action": "apply", "asset": native_asset, "expected_revision": native["revision"],
@@ -206,7 +206,7 @@ def check_editing_extensions(client, request, folder):
     check(native_file.read_bytes() == native_before, "Component dry run saved")
     request(component_edit)
     reloaded = request({"action": "components", "asset": native_asset})
-    capsule = next(c for c in reloaded["components"] if c["id"] == "native:CapsuleComponent")
+    capsule = next(c for c in reloaded["components"] if c["id"] == "native:CollisionCylinder")
     check(float(capsule["defaults"]["CapsuleRadius"]) == 55, "Component default did not survive save/reload")
     redirectors = request({"action": "redirectors", "path": folder})
     check(redirectors["redirectors"] == [] and not redirectors["saved"], "Redirector listing returned ordinary Blueprints")
