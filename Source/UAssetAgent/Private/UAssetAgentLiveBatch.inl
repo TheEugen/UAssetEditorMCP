@@ -49,7 +49,7 @@ static void PublishLiveBatch(const FJson& Request, const FJson& Response)
     const FString External = Active.IsEmpty() ? FString() : ULevel::GetExternalActorsPath(Active) + TEXT("/");
     bool Reopen = false;
     FString Map, Actors;
-    if (Action == TEXT("stage_level_apply"))
+    if (Action == TEXT("stage_level_apply") || Action == TEXT("stage_navigation_build"))
     {
         Map = PackagePath(Input);
         Actors = FPaths::ConvertRelativePathToFull(FPackageName::LongPackageNameToFilename(ULevel::GetExternalActorsPath(Map)));

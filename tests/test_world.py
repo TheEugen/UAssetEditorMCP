@@ -34,6 +34,15 @@ class WorldTests(Base):
         agent.validate_request(ground)
         for points in ([], [[1]], [[1, "2"]], [[1, float("nan")]], [[1, 2]] * 10001, None):
             self.refuse("points", dict(ground, points=points))
+        test = dict(action="navigation_test", asset="/Game/Map", paths=[dict(start=[0, 0, 0], end=[1, 1, 1])])
+        agent.validate_request(test)
+        self.refuse("points or paths", dict(test, paths=[]))
+        self.refuse("paths", dict(test, paths=[dict(start=[0, 0, 0])]))
+        self.refuse("extent", dict(test, extent=[1, 2]))
+        build = dict(action="navigation_build", asset="/Game/Map", expected_revision="a" * 40)
+        agent.validate_request(build)
+        self.refuse("revision", dict(action="navigation_build", asset="/Game/Map"))
+        self.refuse("require_navigation", dict(build, require_navigation=1))
 
     def test_map_reads_report_unsaved_changes(self):
         with patch.object(self.client, "_commandlet", side_effect=lambda r: dict(ok=True, logs="x")), \

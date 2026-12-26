@@ -117,6 +117,9 @@
 #include "Engine/Polys.h"
 #include "GameFramework/Volume.h"
 #include "Landscape.h"
+#include "NavigationSystem.h"
+#include "NavMesh/NavMeshBoundsVolume.h"
+#include "NavMesh/RecastNavMesh.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "MaterialShared.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
@@ -1917,6 +1920,8 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         Request->SetStringField(TEXT("action"), Action);
     }
     if (Action == TEXT("level_ground")) { GroundAction(Request, Response); return; }
+    if (Action == TEXT("navigation_build") || Action == TEXT("navigation_test"))
+    { NavigationAction(Request, Response, Action == TEXT("navigation_build")); return; }
     if (Action.StartsWith(TEXT("animation_")) || Action.StartsWith(TEXT("sequence_")))
     {
         Require(!Directory.IsEmpty(), TEXT("Motion requires worker isolation"));

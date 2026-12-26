@@ -63,6 +63,7 @@ def main():
     actors = {a["name"]: a for a in request("level_inspect", asset=level)["actors"]}
     assert near(actors["Empty"]["bounds"]["size"], [500, 600, 700]) and actors["Empty"]["transform"]["scale"] == [1, 1, 1]
     request("level_ground", asset=level, points=[[0, 0]])
+    request("navigation_test", asset=level, points=[[0, 0, 0]])
     print("PASS")
 
 

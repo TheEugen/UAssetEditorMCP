@@ -95,3 +95,149 @@ static void GroundAction(const FJson& Request, const FJson& Response)
     Response->SetArrayField(TEXT("points"), Items);
     Response->SetNumberField(TEXT("points_with_ground"), Found);
 }
+
+static void StartNavigation(FLevelScope& Scope)
+{
+    // Collision needs finished meshes. Textures and shaders do not matter here.
+    FStaticMeshCompilingManager::Get().FinishAllCompilation();
+    // Create the system after every component is registered. It then gathers all volumes without editor ticks.
+    FNavigationSystem::AddNavigationSystemToWorld(*Scope.World, FNavigationSystemRunMode::EditorMode);
+    Require(FNavigationSystem::GetCurrent<UNavigationSystemV1>(Scope.World) != nullptr, TEXT("This map has no navigation system"));
+}
+
+static void DescribeNavigation(const FLevelScope& Scope, const FJson& Response)
+{
+    TArray<TSharedPtr<FJsonValue>> Data, Volumes;
+    TArray<FString> Warnings;
+    for (TActorIterator<ANavigationData> It(Scope.World); It; ++It)
+    {
+        if (!IsValid(*It)) { continue; }
+        FJson Item = MakeShared<FJsonObject>();
+        Item->SetStringField(TEXT("name"), It->GetName());
+        Item->SetStringField(TEXT("class"), It->GetClass()->GetPathName());
+        Item->SetStringField(TEXT("agent"), It->GetConfig().Name.ToString());
+        Item->SetNumberField(TEXT("agent_radius"), It->GetConfig().AgentRadius);
+        Item->SetNumberField(TEXT("agent_height"), It->GetConfig().AgentHeight);
+        if (const auto* Mesh = Cast<ARecastNavMesh>(*It)) { Item->SetNumberField(TEXT("tiles"), Mesh->GetNavMeshTilesCount()); }
+        Data.Add(JsonValue(Item));
+    }
+    for (TActorIterator<ANavMeshBoundsVolume> It(Scope.World); It; ++It)
+    {
+        FJson Item = MakeShared<FJsonObject>();
+        Item->SetStringField(TEXT("name"), It->GetName());
+        DescribeVolume(*It, Item);
+        if (!HasVolumeShape(*It)) { Warnings.Add(MissingShape(*It)); }
+        Volumes.Add(JsonValue(Item));
+    }
+    if (Volumes.IsEmpty()) { Warnings.Add(TEXT("The map has no NavMeshBoundsVolume")); }
+    Response->SetArrayField(TEXT("navigation_data"), Data);
+    Response->SetArrayField(TEXT("volumes"), Volumes);
+    Response->SetArrayField(TEXT("warnings"), LevelStrings(Warnings));
+}
+
+// Returns false when a tested point or path has no navigation.
+static bool TestNavigation(const FLevelScope& Scope, const FJson& Request, const FJson& Response)
+{
+    auto* System = FNavigationSystem::GetCurrent<UNavigationSystemV1>(Scope.World);
+    const TArray<FVector> Points = WorldPoints(Request, TEXT("points"), 3, 10000);
+    const auto Paths = Array(Request, TEXT("paths"));
+    Require(Paths.Num() <= 1000, TEXT("At most 1000 paths are allowed"));
+    const FVector Extent = LevelVector(Request, TEXT("extent"), FVector(150, 150, 300));
+    Require(Extent.GetMin() > 0, TEXT("extent must be positive"));
+    const FString Agent = String(Request, TEXT("agent"), FString(), false);
+    const ANavigationData* Data = nullptr;
+    for (TActorIterator<ANavigationData> It(Scope.World); It && !Data; ++It)
+    { if (IsValid(*It) && (Agent.IsEmpty() ? *It == System->GetDefaultNavDataInstance() : It->GetConfig().Name == FName(*Agent))) { Data = *It; } }
+    Require(Data || Agent.IsEmpty(), TEXT("No navigation data for agent ") + Agent);
+    auto Project = [&](const FVector& Point, FVector& Out)
+    {
+        FNavLocation Location;
+        const bool Found = Data && System->ProjectPointToNavigation(Point, Location, Extent, Data);
+        Out = Location.Location;
+        return Found;
+    };
+    int32 Missing = 0;
+    TArray<TSharedPtr<FJsonValue>> PointItems, PathItems;
+    for (const FVector& Point : Points)
+    {
+        FVector On;
+        const bool Found = Project(Point, On);
+        FJson Item = MakeShared<FJsonObject>();
+        Item->SetArrayField(TEXT("point"), LevelVector(Point.X, Point.Y, Point.Z));
+        Item->SetBoolField(TEXT("navigable"), Found);
+        if (Found) { Item->SetArrayField(TEXT("location"), LevelVector(On.X, On.Y, On.Z)); }
+        Missing += !Found;
+        PointItems.Add(JsonValue(Item));
+    }
+    int32 Unreachable = 0;
+    for (const auto& Value : Paths)
+    {
+        const FJson Path = AsObject(Value);
+        Require(Path->HasField(TEXT("start")) && Path->HasField(TEXT("end")), TEXT("Paths require start and end"));
+        FVector Start, End;
+        const bool HasStart = Project(LevelVector(Path, TEXT("start"), FVector::ZeroVector), Start);
+        const bool HasEnd = Project(LevelVector(Path, TEXT("end"), FVector::ZeroVector), End);
+        FJson Item = MakeShared<FJsonObject>();
+        Item->SetBoolField(TEXT("start_navigable"), HasStart);
+        Item->SetBoolField(TEXT("end_navigable"), HasEnd);
+        bool Reachable = false;
+        if (HasStart && HasEnd)
+        {
+            const FPathFindingResult Result = System->FindPathSync(FPathFindingQuery(nullptr, *Data, Start, End));
+            const bool Found = Result.IsSuccessful() && Result.Path.IsValid();
+            Reachable = Found && !Result.Path->IsPartial();
+            Item->SetBoolField(TEXT("partial"), Found && Result.Path->IsPartial());
+            if (Found)
+            {
+                Item->SetNumberField(TEXT("length_cm"), Result.Path->GetLength());
+                Item->SetNumberField(TEXT("path_points"), Result.Path->GetPathPoints().Num());
+            }
+        }
+        Item->SetBoolField(TEXT("reachable"), Reachable);
+        Unreachable += !Reachable;
+        PathItems.Add(JsonValue(Item));
+    }
+    Response->SetArrayField(TEXT("points"), PointItems);
+    Response->SetArrayField(TEXT("paths"), PathItems);
+    Response->SetNumberField(TEXT("points_without_navigation"), Missing);
+    Response->SetNumberField(TEXT("unreachable_paths"), Unreachable);
+    return !Missing && !Unreachable;
+}
+
+static void NavigationAction(const FJson& Request, const FJson& Response, bool Build)
+{
+    const FMapFiles Map(Request, Response, Build);
+    FLevelScope Scope(Map.Package, CollisionWorld());
+    Require(!Build || !Scope.Partition, TEXT("World Partition maps need Unreal's navigation data builder"));
+    StartNavigation(Scope);
+    if (!Build)
+    {
+        TestNavigation(Scope, Request, Response);
+        DescribeNavigation(Scope, Response);
+        return;
+    }
+    TMap<UPackage*, UObject*> Changes;
+    TSet<UPackage*> Deletions;
+    TSet<UPackage*> Old;
+    for (TActorIterator<ANavigationData> It(Scope.World); It; ++It) { if (It->GetExternalPackage()) { Old.Add(It->GetExternalPackage()); } }
+    const double Started = FPlatformTime::Seconds();
+    FNavigationSystem::Build(*Scope.World);
+    auto* System = FNavigationSystem::GetCurrent<UNavigationSystemV1>(Scope.World);
+    Require(!System->IsNavigationBuildInProgress() && System->GetNumRemainingBuildTasks() == 0, TEXT("The navigation build did not finish"));
+    Response->SetNumberField(TEXT("build_seconds"), FPlatformTime::Seconds() - Started);
+    DescribeNavigation(Scope, Response);
+    int32 Tiles = 0;
+    Changes.Add(Scope.World->GetPackage(), Scope.World);
+    for (TActorIterator<ANavigationData> It(Scope.World); It; ++It)
+    {
+        if (!IsValid(*It)) { continue; }
+        if (const auto* Mesh = Cast<ARecastNavMesh>(*It)) { Tiles += Mesh->GetNavMeshTilesCount(); }
+        if (UPackage* External = It->GetExternalPackage()) { Changes.Add(External, *It); Old.Remove(External); }
+    }
+    for (UPackage* Package : Old) { Changes.Add(Package, nullptr); Deletions.Add(Package); }
+    Require(Tiles > 0, TEXT("The build produced no navigation. Check the volume warnings"));
+    const bool Passed = TestNavigation(Scope, Request, Response);
+    Require(Passed || !Boolean(Request, TEXT("require_navigation")), TEXT("Some tested places have no navigation. Nothing saved"));
+    if (!Boolean(Request, TEXT("dry_run"), true))
+    { SaveLevelChanges(Map.MapFile, Map.ExternalDirectory, Map.Before, Changes, Deletions, Scope.World, Response); }
+}

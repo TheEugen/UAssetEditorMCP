@@ -27,8 +27,8 @@ MOTION_READ = {"animation_ik_inspect", "animation_pie", "sequence_preview", "ani
                "animation_validate", "animation_capture_frames", "sequence_inspect"}
 MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_sequence", "animation_create_sequence", "animation_set_bone_keys", "animation_bake_control_rig",
                 "sequence_create", "sequence_apply"}
-LEVEL_READ = {"level_inspect", "level_ground"}
-MAP_WRITE = {"level_apply"}
+LEVEL_READ = {"level_inspect", "level_ground", "navigation_test"}
+MAP_WRITE = {"level_apply", "navigation_build"}
 LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"import_items", "import_font", "asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
                              "import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
@@ -249,7 +249,18 @@ def validate_world(request):
 
     if action == "level_ground" and not (request.get("points") and points(request["points"], 2, 10000)):
         raise AgentError("points requires 1 to 10000 [x, y] lists")
-    for key in ("landscape_only",):
+    if action in {"navigation_build", "navigation_test"}:
+        if not points(request.get("points", []), 3, 10000):
+            raise AgentError("points requires at most 10000 [x, y, z] lists")
+        paths = request.get("paths", [])
+        if not isinstance(paths, list) or len(paths) > 1000 or any(
+                not isinstance(p, dict) or set(p) != {"start", "end"} or not points(list(p.values()), 3, 2) for p in paths):
+            raise AgentError("paths requires at most 1000 {start, end} objects")
+        if action == "navigation_test" and not (paths or request.get("points")):
+            raise AgentError("Supply points or paths")
+        if "extent" in request and not points([request["extent"]], 3, 1):
+            raise AgentError("extent requires [x, y, z]")
+    for key in ("landscape_only", "require_navigation"):
         if key in request and not isinstance(request[key], bool):
             raise AgentError(key + " must be a boolean")
 
@@ -1199,6 +1210,11 @@ def tool_definitions():
                         normals={"type": "string", "enum": list(NORMAL_METHODS), "default": "import"})
     revision = {"type": "string", "pattern": "^[0-9a-f]{40}$"}
     vector = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+    navigation = {"points": {"type": "array", "maxItems": 10000, "items": vector},
+                  "paths": {"type": "array", "maxItems": 1000, "items": {"type": "object", "required": ["start", "end"], "additionalProperties": False,
+                                                                       "properties": {"start": vector, "end": vector}}},
+                  "extent": dict(vector, description="Search distance around each point in cm. Default [150, 150, 300]."),
+                  "agent": {"type": "string", "description": "Navigation agent name. Defaults to the map's main navigation data."}}
     specs = [
         ("blueprint_import_animation", "Import one FBX animation take on an existing project skeleton, without importing a mesh. The response lists takes.",
          dict(import_fields, asset=asset, skeleton=asset, take={"type": "string"}, start_frame={"type": "integer"}, end_frame={"type": "integer"},
@@ -1296,6 +1312,12 @@ def tool_definitions():
             "asset": asset, "points": {"type": "array", "minItems": 1, "maxItems": 10000, "items": dict(vector, minItems=2, maxItems=2)},
             "landscape_only": {"type": "boolean", "default": False}, "top": {"type": "number", "default": 500000},
             "bottom": {"type": "number", "default": -500000}}, ["asset", "points"]),
+        ("blueprint_navigation_build", "Build a map's navigation, wait until it is finished, test places and save the map. Defaults to a dry run, which builds without saving.", {
+            "asset": asset, "expected_revision": revision, **navigation,
+            "require_navigation": {"type": "boolean", "default": False, "description": "Save only if every tested point and path has navigation."},
+            "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision"]),
+        ("blueprint_navigation_test", "Test a saved map's navigation: is there navigation near each point, and is there a path between each pair and how long is it?",
+         {"asset": asset, **navigation}, ["asset"]),
         ("blueprint_references", "Read package dependents or dependencies from Unreal's Asset Registry. Can traverse recursively and include soft references.", {
             "asset": asset, "direction": {"type": "string", "enum": ["referencers", "dependencies"], "default": "referencers"},
             "recursive": {"type": "boolean", "default": False}, "include_soft": {"type": "boolean", "default": True}}, ["asset"]),

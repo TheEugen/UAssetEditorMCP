@@ -18,7 +18,7 @@ public class UAssetAgent : ModuleRules
             "AnimGraph", "AnimGraphRuntime", "AnimationModifiers", "AnimationBlueprintLibrary", "TargetPlatform",
             "SkeletalMeshUtilitiesCommon", "MeshReductionInterface", "MeshUtilities", "Slate",
             "UMG", "UMGEditor", "SlateCore", "MovieScene", "AssetTools", "RHI", "RenderCore", "GameplayTags",
-            "MaterialEditor", "Landscape"
+            "MaterialEditor", "Landscape", "NavigationSystem"
         });
     }
 }

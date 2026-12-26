@@ -1494,6 +1494,17 @@ Volumes such as `/Script/NavigationSystem.NavMeshBoundsVolume`, `/Script/Engine.
 
 Map queries read the saved map. With the live editor connected, `editor_has_unsaved_changes` tells you if the open map is newer.
 
+### Navigation
+
+`blueprint_navigation_build` builds the navigation, waits until it is finished and saves the map. The default dry run builds without saving. Add `points` and `paths` to test the result. With `require_navigation:true` nothing is saved unless all of them have navigation. `blueprint_navigation_test` runs the same test on the saved map.
+
+```json
+{"action":"navigation_build","asset":"/Game/Maps/Harbor","expected_revision":"<revision>","dry_run":false,
+ "points":[[112800,50600,4238]],"paths":[{"start":[112800,50600,4238],"end":[100100,41700,4249]}],"require_navigation":true}
+```
+
+`extent` is the search distance around each point, by default `[150,150,300]`. Each path reports `reachable`, `partial` and `length_cm`. The response lists navigation data and volumes, and warns about volumes without a shape. World Partition maps cannot be built with this tool.
+
 ## Asset references (protocol 5)
 
 `blueprint_references` returns the sorted package paths in `references`.
