@@ -29,6 +29,7 @@ MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_s
                 "sequence_create", "sequence_apply"}
 LEVEL_READ = {"level_inspect", "level_ground", "navigation_test", "landscape_inspect"}
 MAP_WRITE = {"level_apply", "navigation_build", "landscape_import"}
+FILE_OPERATIONS = {"level_apply", "asset_apply"}
 LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"import_items", "import_font", "asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
                              "import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
@@ -551,6 +552,29 @@ def import_batch_command(client, request):
                 next="Poll blueprint_import_batch_status. After a preview, pass run with dry_run false to import.")
 
 
+def summarize(response):
+    """Reduce a large result to counts. The caller keeps the full result in a file."""
+    operations = response.get("operations")
+    result = {}
+    for key, value in response.items():
+        if key == "operations" and isinstance(operations, list):
+            counts, totals = {}, {}
+            for op in operations:
+                counts[op.get("op")] = counts.get(op.get("op"), 0) + 1
+                for name in ("elements_changed", "elements_removed"):
+                    if name in op:
+                        totals[name] = totals.get(name, 0) + op[name]
+            result["operation_counts"] = counts
+            result.update(totals)
+        elif isinstance(value, (list, dict)) and len(value) > 20:
+            result[key + "_count"] = len(value)
+        elif isinstance(value, (list, dict)) and len(json.dumps(value)) > 20000:
+            result[key + "_omitted"] = True
+        else:
+            result[key] = value
+    return result
+
+
 def validate_lod_regeneration(op):
     percentages = op.get("triangle_percentages")
     if not isinstance(percentages, list) or not 1 <= len(percentages) <= 7 or any(
@@ -598,6 +622,8 @@ def validate_request(request):
         validate_material_create(request)
     if action in LEVEL_READ | MAP_WRITE:
         validate_world(request)
+    if "result_file" in request and (action not in FILE_OPERATIONS | LEVEL_READ or not isinstance(request["result_file"], bool)):
+        raise AgentError("result_file must be a boolean on level_apply, asset_apply or a level query")
     if action == "diff":
         for key in ("a", "b"):
             source = request.get(key)
@@ -667,6 +693,13 @@ def validate_request(request):
             raise AgentError("properties must map property paths to Unreal text strings")
     if action in {"apply", "create", "material_apply", "level_apply", "asset_apply"} or (action == "asset_create" and "operations" in request):
         ops = request.get("operations")
+        if "operations_file" in request:
+            digest = request.get("operations_sha256")
+            if action not in FILE_OPERATIONS or "operations" in request or not isinstance(request["operations_file"], str):
+                raise AgentError("operations_file replaces operations on level_apply or asset_apply")
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-fA-F]{64}", digest):
+                raise AgentError("operations_file requires operations_sha256")
+            ops = []
         if not isinstance(ops, list) or len(ops) > 1000:
             raise AgentError("operations must be an array of at most 1000 operations")
         if any(not isinstance(op, dict) or not isinstance(op.get("op"), str) for op in ops):
@@ -1002,8 +1035,13 @@ class Client:
             if action in LEVEL_READ and response["ok"]:
                 self._report_unsaved(request["asset"], response)
             if action == "asset_apply" and response["ok"] and response.get("saved") and any(
-                    op["op"] == "regenerate_lods" for op in request["operations"]):
+                    op["op"] == "regenerate_lods" for op in request.get("operations", [])):
                 self._verify_saved_lods(request["asset"], response)
+            if response["ok"] and request.get("result_file", "operations_file" in request):
+                target = self.saved / "Results" / (Path(response["logs"]).name + ".json")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(response, ensure_ascii=False), encoding="utf-8")
+                response = dict(summarize(response), result_file=str(target))
             return response
 
     def _report_unsaved(self, asset, response):
@@ -1280,7 +1318,10 @@ def tool_definitions():
          {"asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
           "expected_revisions": {"type": "object", "description": "Enum/struct saves with consumers require the revisions map returned by preview.", "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{40}$"}},
           "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
-          "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),
+          "operations_file": {"type": "string", "description": "Absolute .json file with an operations array, instead of operations. Allows 100000 operations. Default folder: <project>/Saved/UAssetAgent/Operations."},
+            "operations_sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
+            "result_file": {"type": "boolean", "description": "Write the full result to a file and return counts. Defaults to true with operations_file."},
+          "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision"]),
         ("blueprint_asset_create", "Create a concrete data asset or an asset with a compatible headless factory, including initial properties and owned subobjects. Defaults to a dry run.",
          {"asset": asset, "class": {"type": "string"}, "properties": {"type": "object", "additionalProperties": {"type": "string"}},
           "montage": {"type": "object", "properties": {"sequence": asset, "skeleton": asset, "slot": {"type": "string"}},
@@ -1308,15 +1349,19 @@ def tool_definitions():
             "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
             "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),
         ("blueprint_level_inspect", "Inspect placed actors in a map's persistent level, including World Partition actors. Returns GUIDs, transforms, tags, instance property overrides, volume bounds, referenced assets and a revision.", {
-            "asset": asset, "search": {"type": "string", "description": "Match actor name, label, class path or GUID."}}, ["asset"]),
-        ("blueprint_level_apply", "Move, replace, spawn, shape, delete or edit placed actors, including World Partition actors. Defaults to a dry run. Use the revision from level inspection and read blueprint_protocol for operations.", {
+            "asset": asset, "search": {"type": "string", "description": "Match actor name, label, class path or GUID."},
+            "result_file": {"type": "boolean", "default": False, "description": "Write the full result to a file and return counts."}}, ["asset"]),
+        ("blueprint_level_apply", "Move, replace, spawn, shape, delete or edit placed actors, including World Partition actors. Takes operations inline or from a file. Defaults to a dry run. Use the revision from level inspection and read blueprint_protocol for operations.", {
             "asset": asset, "expected_revision": revision,
             "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
-            "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),
+            "operations_file": {"type": "string", "description": "Absolute .json file with an operations array, instead of operations. Allows 100000 operations. Default folder: <project>/Saved/UAssetAgent/Operations."},
+            "operations_sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
+            "result_file": {"type": "boolean", "description": "Write the full result to a file and return counts. Defaults to true with operations_file."},
+            "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision"]),
         ("blueprint_level_ground", "Read ground height, surface normal and hit actor below x/y points of a saved map. The landscape is reported separately, so props never hide it.", {
             "asset": asset, "points": {"type": "array", "minItems": 1, "maxItems": 10000, "items": dict(vector, minItems=2, maxItems=2)},
             "landscape_only": {"type": "boolean", "default": False}, "top": {"type": "number", "default": 500000},
-            "bottom": {"type": "number", "default": -500000}}, ["asset", "points"]),
+            "bottom": {"type": "number", "default": -500000}, "result_file": {"type": "boolean", "default": False}}, ["asset", "points"]),
         ("blueprint_navigation_build", "Build a map's navigation, wait until it is finished, test places and save the map. Defaults to a dry run, which builds without saving.", {
             "asset": asset, "expected_revision": revision, **navigation,
             "require_navigation": {"type": "boolean", "default": False, "description": "Save only if every tested point and path has navigation."},

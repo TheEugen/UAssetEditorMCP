@@ -201,7 +201,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         }
     }
     const auto Operations = Array(Request, TEXT("operations"), !Create);
-    Require(Operations.Num() <= 1000, TEXT("At most 1000 asset operations per batch"));
+    CheckOperationCount(Request, Operations.Num());
     bool EditedOwnedObjects = false;
     bool CompileNiagara = false;
     for (int32 I = 0; I < Operations.Num(); ++I)

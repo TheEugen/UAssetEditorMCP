@@ -9,6 +9,7 @@
 - Add slot groups and slots to a skeleton.
 - Import fonts and edit composite Fonts.
 - Import many meshes, textures, animations and fonts in a background run that can be cancelled and continued.
+- Run up to 100000 level or asset operations from a file. Edit single elements of an actor's array property.
 - Build and test navigation.
 - Inspect landscapes and import 16-bit heightmaps into an edit layer.
 - Fixed actor and pin selectors for names of 22 letters, which were mistaken for a GUID.

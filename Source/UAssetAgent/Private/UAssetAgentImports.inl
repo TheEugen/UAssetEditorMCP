@@ -247,8 +247,33 @@ static FString FinalImportPath(HANDLE Handle)
     return FString(Buffer.GetData());
 }
 
-static void ReadImportSource(const FString& Path, const FJson& Request, const FJson& Response, TArray<uint8>& Bytes)
+static TArray<FString> SourceRoots(bool Operations)
 {
+    TArray<FString> Roots;
+    if (GConfig->GetArray(TEXT("UAssetAgent"), Operations ? TEXT("OperationRoots") : TEXT("ImportRoots"), Roots, GEngineIni)) { return Roots; }
+    if (Operations) { return {FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("UAssetAgent/Operations"))}; }
+    return {TEXT("F:/pp-blender-agentic"), TEXT("F:/pp-design-agentic")};
+}
+
+static bool IsUnderRoot(const FString& Actual, const TArray<FString>& Roots)
+{
+    for (FString Root : Roots)
+    {
+        Root.ReplaceInline(TEXT("/"), TEXT("\\"));
+        HANDLE Folder = CreateFileW(*Root, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (Folder == INVALID_HANDLE_VALUE) { continue; }
+        ON_SCOPE_EXIT { CloseHandle(Folder); };
+        if (Actual.StartsWith(FinalImportPath(Folder) + TEXT("\\"), ESearchCase::CaseSensitive)) { return true; }
+    }
+    return false;
+}
+
+// Operations files come from folders the agent writes to. Imports come from the delivery folders. Neither accepts the other.
+static void ReadImportSource(const FString& Path, const FJson& Request, const FJson& Response, TArray<uint8>& Bytes, bool Operations = false)
+{
+    const TCHAR* DigestField = Operations ? TEXT("operations_sha256") : TEXT("source_sha256");
+    const TCHAR* Setting = Operations ? TEXT("OperationRoots") : TEXT("ImportRoots");
     FString Local = Path;
     Local.ReplaceInline(TEXT("/"), TEXT("\\"));
     Require(Local.Len() > 3 && FChar::IsAlpha(Local[0]) && Local.Mid(1, 2) == TEXT(":\\") &&
@@ -257,21 +282,11 @@ static void ReadImportSource(const FString& Path, const FJson& Request, const FJ
     Require(File != INVALID_HANDLE_VALUE, TEXT("Cannot open import source"));
     ON_SCOPE_EXIT { CloseHandle(File); };
     const FString Actual = FinalImportPath(File);
-    TArray<FString> Roots;
-    if (!GConfig->GetArray(TEXT("UAssetAgent"), TEXT("ImportRoots"), Roots, GEngineIni))
-    { Roots = {TEXT("F:/pp-blender-agentic"), TEXT("F:/pp-design-agentic")}; }
-    bool Allowed = false;
-    for (FString Root : Roots)
-    {
-        Root.ReplaceInline(TEXT("/"), TEXT("\\"));
-        HANDLE Folder = CreateFileW(*Root, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        if (Folder == INVALID_HANDLE_VALUE) { continue; }
-        ON_SCOPE_EXIT { CloseHandle(Folder); };
-        if (Actual.StartsWith(FinalImportPath(Folder) + TEXT("\\"), ESearchCase::CaseSensitive)) { Allowed = true; break; }
-    }
-    Require(Allowed, TEXT("Source outside configured import folders. Allowed folders: ") + FString::Join(Roots, TEXT(", ")) +
-        TEXT(". Configure [UAssetAgent] ImportRoots in Config/DefaultEngine.ini"));
+    const TArray<FString> Roots = SourceRoots(Operations);
+    Require(IsUnderRoot(Actual, Roots), FString::Printf(TEXT("Source outside configured %s folders. Allowed folders: "),
+        Operations ? TEXT("operation") : TEXT("import")) + FString::Join(Roots, TEXT(", ")) +
+        FString::Printf(TEXT(". Configure [UAssetAgent] %s in Config/DefaultEngine.ini"), Setting));
+    Require(!Operations || !IsUnderRoot(Actual, SourceRoots(false)), TEXT("Operations files cannot come from an import folder"));
     Require(FPaths::GetExtension(Actual).Equals(FPaths::GetExtension(Local), ESearchCase::IgnoreCase),
         TEXT("Resolved source has the wrong file extension. Expected .") + FPaths::GetExtension(Local));
     LARGE_INTEGER Size;
@@ -290,9 +305,28 @@ static void ReadImportSource(const FString& Path, const FJson& Request, const FJ
     Require(BCryptHashData(State, Bytes.GetData(), Count, 0) == 0 &&
         BCryptFinishHash(State, Hash, sizeof(Hash), 0) == 0, TEXT("SHA-256 failed"));
     const FString Digest = BytesToHex(Hash, sizeof(Hash)).ToLower();
-    Response->SetStringField(TEXT("source_sha256"), Digest);
-    Require(!Request->HasField(TEXT("source_sha256")) || Digest.Equals(String(Request, TEXT("source_sha256")), ESearchCase::IgnoreCase),
+    Response->SetStringField(DigestField, Digest);
+    Require(!Request->HasField(DigestField) || Digest.Equals(String(Request, DigestField), ESearchCase::IgnoreCase),
         TEXT("Source SHA-256 mismatch"));
+}
+
+static void LoadOperationsFile(const FJson& Request, const FJson& Response)
+{
+    const FString Action = String(Request, TEXT("action"));
+    Require(Action == TEXT("level_apply") || Action == TEXT("asset_apply"), TEXT("operations_file requires level_apply or asset_apply"));
+    Require(!Request->HasField(TEXT("operations")), TEXT("Supply operations or operations_file, not both"));
+    String(Request, TEXT("operations_sha256"));
+    TArray<uint8> Bytes;
+    const FString Path = String(Request, TEXT("operations_file"));
+    Require(FPaths::GetExtension(Path).Equals(TEXT("json"), ESearchCase::IgnoreCase), TEXT("operations_file must be a .json file"));
+    ReadImportSource(Path, Request, Response, Bytes, true);
+    FString Text;
+    FFileHelper::BufferToString(Text, Bytes.GetData(), Bytes.Num());
+    TArray<TSharedPtr<FJsonValue>> Operations;
+    Require(FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Operations), TEXT("operations_file must contain a JSON array of operations"));
+    for (const auto& Value : Operations)
+    { Require(String(AsObject(Value), TEXT("op")) != TEXT("regenerate_lods"), TEXT("Send regenerate_lods in operations")); }
+    Request->SetArrayField(TEXT("operations"), Operations);
 }
 
 struct FImportLodGroup
@@ -803,8 +837,11 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     if (!Dry) { PublishImports(Outputs, Scratch / TEXT("packages"), Response); }
 }
 #else
-static void ReadImportSource(const FString&, const FJson&, const FJson&, TArray<uint8>&)
+static void ReadImportSource(const FString&, const FJson&, const FJson&, TArray<uint8>&, bool = false)
 { throw FFailure{TEXT("File imports require Win64")}; }
+
+static void LoadOperationsFile(const FJson&, const FJson&)
+{ throw FFailure{TEXT("operations_file requires Win64")}; }
 
 static void ImportAction(const FString&, const FJson&, const FJson&)
 {

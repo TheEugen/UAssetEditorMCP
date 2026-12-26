@@ -1839,6 +1839,12 @@ static FJson DescribeRedirector(IAssetRegistry& Registry, const FAssetData& Asse
     return Result;
 }
 
+static void CheckOperationCount(const FJson& Request, int32 Count)
+{
+    const int32 Limit = Request->HasField(TEXT("operations_file")) ? 100000 : 1000;
+    Require(Count <= Limit, FString::Printf(TEXT("At most %d operations are allowed. operations_file allows 100000"), Limit));
+}
+
 #include "UAssetAgentStaging.inl"
 #include "UAssetAgentMaintenance.inl"
 #include "UAssetAgentRig.inl"
@@ -1927,6 +1933,7 @@ static void Execute(const FJson& Request, const FJson& Response, const FString& 
         Action.RightChopInline(6);
         Request->SetStringField(TEXT("action"), Action);
     }
+    if (Request->HasField(TEXT("operations_file"))) { LoadOperationsFile(Request, Response); }
     if (Action == TEXT("level_ground")) { GroundAction(Request, Response); return; }
     if (Action == TEXT("navigation_build") || Action == TEXT("navigation_test"))
     { NavigationAction(Request, Response, Action == TEXT("navigation_build")); return; }

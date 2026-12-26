@@ -44,6 +44,26 @@ class WorldTests(Base):
         self.refuse("revision", dict(action="navigation_build", asset="/Game/Map"))
         self.refuse("require_navigation", dict(build, require_navigation=1))
 
+    def test_operations_file(self):
+        request = dict(action="level_apply", asset="/Game/Map", expected_revision="a" * 40,
+                       operations_file="C:/ops.json", operations_sha256="b" * 64)
+        agent.validate_request(request)
+        self.refuse("operations_sha256", {k: v for k, v in request.items() if k != "operations_sha256"})
+        self.refuse("replaces operations", dict(request, operations=[]))
+        self.refuse("replaces operations", dict(request, action="material_apply"))
+        self.refuse("operations must be", {k: v for k, v in request.items() if not k.startswith("operations")})
+
+    def test_file_result_is_a_summary(self):
+        operations = [dict(op="edit_actor_array", elements_changed=3, elements_removed=1)] * 30 + [dict(op="spawn_actor")]
+        response = dict(ok=True, saved=True, revision="c" * 40, operations=operations, logs=str(self.root / "Runs/abc"))
+        with patch.object(self.client, "_commandlet", return_value=response):
+            result = self.client.execute(dict(action="level_apply", asset="/Game/Map", expected_revision="a" * 40, dry_run=False,
+                                              operations_file="C:/ops.json", operations_sha256="b" * 64))
+        self.assertEqual(result["operation_counts"], dict(edit_actor_array=30, spawn_actor=1))
+        self.assertEqual((result["elements_changed"], result["elements_removed"], result["revision"]), (90, 30, "c" * 40))
+        self.assertNotIn("operations", result)
+        self.assertEqual(json.loads(Path(result["result_file"]).read_text())["operations"], operations)
+
     def test_landscape_save_renders(self):
         request = dict(action="landscape_import", asset="/Game/Map", expected_revision="a" * 40, source="C:/h.png", source_sha256="b" * 64)
         for dry_run in (True, False):

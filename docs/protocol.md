@@ -1484,6 +1484,23 @@ Volumes such as `/Script/NavigationSystem.NavMeshBoundsVolume`, `/Script/Engine.
 
 `blueprint_level_inspect` returns `has_shape` and the real `bounds` of each volume. A volume without a shape has a `warning`.
 
+### Array properties of placed actors
+
+`edit_actor_array` changes and removes elements without sending the whole array. Every `index` refers to the array before the operation. `field` is a dot path inside a struct element. Omit it to replace the element.
+
+```json
+{"op":"edit_actor_array","actor":"GD_Palm_01","property":"Placements",
+ "set":[{"index":4,"field":"Translation.Z","value":"1250"}],"remove":[7,9]}
+```
+
+### Large edits from a file (protocol 40)
+
+`blueprint_level_apply` and `blueprint_asset_apply` take up to 1000 inline operations. For more, write the same array to a `.json` file and pass `operations_file` with its absolute path and `operations_sha256`. A file may hold 100000 operations. All of them are saved, or none.
+
+Files must be in `<Project>/Saved/UAssetAgent/Operations`. Set other folders with `+OperationRoots=` under `[UAssetAgent]` in `Config/DefaultEngine.ini`. Import folders are refused.
+
+The response contains `operation_counts` and totals instead of each result. `result_file` names the full response. Set `result_file:true` on an inline edit or a level query to get the same. An error includes the zero-based `operation_index`.
+
 ### Ground heights
 
 `blueprint_level_ground` takes up to 10000 `[x, y]` points and returns for each the first `hit` from above and the `landscape` below it, with `z`, `normal`, actor and component. A tree or roof therefore never hides the ground. Set `landscape_only:true` to skip `hit`. The trace runs from `top` to `bottom`, by default 500000 to -500000 cm.

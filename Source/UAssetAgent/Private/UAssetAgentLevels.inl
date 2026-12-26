@@ -196,6 +196,65 @@ struct FLevelScope
     }
 };
 
+// Every index refers to the array before the operation. The actor is notified once, so construction reruns once.
+static void EditActorArray(AActor* Actor, const FJson& Op, const FJson& Result)
+{
+    const FString Name = String(Op, TEXT("property"));
+    auto* Field = FindFProperty<FArrayProperty>(Actor->GetClass(), FName(*Name));
+    Require(Field && EditableInstanceProperty(Field) &&
+        !Field->HasAnyPropertyFlags(CPF_InstancedReference | CPF_ContainsInstancedReference),
+        TEXT("Editable instance array not found: ") + Name);
+    FScriptArrayHelper Before(Field, Field->ContainerPtrToValuePtr<void>(Actor));
+    const int32 Count = Before.Num();
+    void* Memory = FMemory::Malloc(Field->GetSize(), Field->GetMinAlignment());
+    Field->InitializeValue(Memory);
+    ON_SCOPE_EXIT { Field->DestroyValue(Memory); FMemory::Free(Memory); };
+    Field->CopyCompleteValue(Memory, Field->ContainerPtrToValuePtr<void>(Actor));
+    FScriptArrayHelper Items(Field, Memory);
+    TSet<int32> Changed;
+    for (const auto& Value : Array(Op, TEXT("set")))
+    {
+        const FJson Edit = AsObject(Value);
+        const int32 Index = Integer(Edit, TEXT("index"), INDEX_NONE);
+        Require(Items.IsValidIndex(Index), FString::Printf(TEXT("%s has %d elements, no index %d"), *Name, Count, Index));
+        FProperty* Target = Field->Inner;
+        void* Address = Items.GetRawPtr(Index);
+        TArray<FString> Parts;
+        String(Edit, TEXT("field"), FString(), false).ParseIntoArray(Parts, TEXT("."), false);
+        for (const FString& Part : Parts)
+        {
+            const auto* Struct = CastField<FStructProperty>(Target);
+            Target = Struct ? FindFProperty<FProperty>(Struct->Struct, FName(*Part)) : nullptr;
+            Require(Target && Target->HasAnyPropertyFlags(CPF_Edit) && Target->ArrayDim == 1, TEXT("Editable element field not found: ") + Part);
+            Address = Target->ContainerPtrToValuePtr<void>(Address);
+        }
+        const FString Text = ValueString(Edit, TEXT("value"));
+        const TCHAR* End = Target->ImportText_Direct(*Text, Address, Actor, PPF_None);
+        Require(End && FString(End).TrimStartAndEnd().IsEmpty(), TEXT("Invalid Unreal property text: ") + Text.Left(200));
+        Changed.Add(Index);
+    }
+    TSet<int32> Removed;
+    for (const auto& Value : Array(Op, TEXT("remove")))
+    {
+        int32 Index = INDEX_NONE;
+        Require(Value->TryGetNumber(Index) && Items.IsValidIndex(Index) && !Changed.Contains(Index) && !Removed.Contains(Index),
+            FString::Printf(TEXT("Invalid, repeated or edited index in remove: %d"), Index));
+        Removed.Add(Index);
+    }
+    Require(!Changed.IsEmpty() || !Removed.IsEmpty(), TEXT("edit_actor_array requires set or remove"));
+    TArray<int32> Sorted = Removed.Array();
+    Sorted.Sort([](int32 A, int32 B) { return A > B; });
+    for (const int32 Index : Sorted) { Items.RemoveValues(Index); }
+    Actor->Modify();
+    Actor->PreEditChange(Field);
+    Field->CopyCompleteValue(Field->ContainerPtrToValuePtr<void>(Actor), Memory);
+    FPropertyChangedEvent Event(Field, EPropertyChangeType::ValueSet);
+    Actor->PostEditChangeProperty(Event);
+    Result->SetNumberField(TEXT("elements_changed"), Changed.Num());
+    Result->SetNumberField(TEXT("elements_removed"), Removed.Num());
+    Result->SetNumberField(TEXT("elements"), Count - Removed.Num());
+}
+
 static void MoveLevelActor(AActor* Actor, const FLevelActorIndex& Index, const FJson& Op, const FJson& Result,
     TMap<UPackage*, UObject*>& Changes)
 {
@@ -420,7 +479,7 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
     {
         Require(String(Request, TEXT("expected_revision")) == Before, TEXT("Revision conflict"));
         Operations = Array(Request, TEXT("operations"), true);
-        Require(Operations.Num() <= 1000, TEXT("At most 1000 operations are allowed"));
+        CheckOperationCount(Request, Operations.Num());
         Response->SetBoolField(TEXT("dry_run"), DryRun);
     }
     const UWorld::InitializationValues Init = UWorld::InitializationValues().RequiresHitProxies(false)
@@ -458,6 +517,7 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
     TArray<FString> Warnings;
     for (const auto& Value : Operations)
     {
+        Response->SetNumberField(TEXT("operation_index"), Results.Num());
         const FJson Op = AsObject(Value);
         const FString Kind = String(Op, TEXT("op"));
         FJson Result = MakeShared<FJsonObject>();
@@ -563,6 +623,7 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
             SetNestedDefault(Actor, Name, ValueString(Op, TEXT("value")), true);
             Index.Add(Actor);
         }
+        else if (Kind == TEXT("edit_actor_array")) { EditActorArray(Actor, Op, Result); }
         else if (Kind == TEXT("set_volume_shape")) { ShapeVolume(Actor, Object(Op, TEXT("shape")), Result); }
         else if (Kind == TEXT("set_tags"))
         {
@@ -603,6 +664,7 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
         Result->SetStringField(TEXT("name"), Actor->GetName());
         Results.Add(JsonValue(Result));
     }
+    Response->RemoveField(TEXT("operation_index"));
     // Clear references once for all deletions. Each pass visits every object in the level.
     if (!Deleted.IsEmpty())
     {

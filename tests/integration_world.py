@@ -1,5 +1,7 @@
-"""Shape volumes and read ground heights in a disposable UE 5.4.4 project."""
+"""Shape volumes, build navigation, read ground heights and apply operation files in a disposable UE 5.4.4 project."""
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -56,12 +58,38 @@ def main():
     assert near(actors["GD_Landmark_PirateKing"]["bounds"]["size"], [600] * 3) and near(actors["Tube"]["bounds"]["size"], [400, 400, 1000])
     assert not actors["Empty"]["has_shape"] and "no shape" in actors["Empty"]["warning"]
 
-    # The second name is also a valid short GUID.
-    request("level_apply", asset=level, expected_revision=state["revision"], dry_run=False, operations=[
-        dict(op="set_volume_shape", actor="Empty", shape=dict(type="box", size=[500, 600, 700])),
-        dict(op="set_tags", actor="GD_Landmark_PirateKing", tags=["Found"])])
-    actors = {a["name"]: a for a in request("level_inspect", asset=level)["actors"]}
+    folder = client.saved / "Operations"
+    folder.mkdir(parents=True, exist_ok=True)
+    source = folder / (uuid.uuid4().hex + ".json")
+
+    def from_file(operations, error=None, **fields):
+        source.write_text(json.dumps(operations), encoding="utf-8")
+        fields.setdefault("operations_sha256", hashlib.sha256(source.read_bytes()).hexdigest())
+        return request("level_apply", error, asset=level, expected_revision=state["revision"], operations_file=str(source), dry_run=False, **fields)
+
+    operations = [dict(op="set_volume_shape", actor="Empty", shape=dict(type="box", size=[500, 600, 700])),
+                  # This name is also a valid short GUID.
+                  dict(op="set_tags", actor="GD_Landmark_PirateKing", tags=["Found"])]
+    operations += [dict(op="spawn_actor", name=f"Prop_{i}", **{"class": "/Script/Engine.TargetPoint"}, transform=dict(location=[i, 0, 0]))
+                   for i in range(1500)]
+    before = hashlib.sha1(path.read_bytes()).hexdigest()
+    from_file(operations, "SHA-256 mismatch", operations_sha256="0" * 64)
+    from_file(operations + [dict(op="delete_actor", actor="Missing")], "Actor not found: Missing")
+    outside = path.with_suffix(".json")
+    outside.write_text("[]", encoding="utf-8")
+    request("level_apply", "Source outside configured operation folders", asset=level, expected_revision=state["revision"],
+            operations_file=str(outside), operations_sha256=hashlib.sha256(b"[]").hexdigest())
+    assert hashlib.sha1(path.read_bytes()).hexdigest() == before
+    done = from_file(operations)
+    assert done["operation_counts"] == {"set_volume_shape": 1, "set_tags": 1, "spawn_actor": 1500} and "operations" not in done
+    assert len(json.loads(Path(done["result_file"]).read_text(encoding="utf-8"))["operations"]) == 1502
+    state = request("level_inspect", asset=level)
+    actors = {a["name"]: a for a in state["actors"]}
     assert near(actors["Empty"]["bounds"]["size"], [500, 600, 700]) and actors["Empty"]["transform"]["scale"] == [1, 1, 1]
+    done = from_file([dict(op="delete_actor", actor=f"Prop_{i}") for i in range(1500)])
+    assert done["operation_counts"] == {"delete_actor": 1500}
+    state = request("level_inspect", asset=level)
+    assert not any(a["name"].startswith("Prop_") for a in state["actors"])
     request("level_ground", asset=level, points=[[0, 0]])
     request("navigation_test", asset=level, points=[[0, 0, 0]])
     print("PASS")
