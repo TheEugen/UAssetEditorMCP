@@ -383,6 +383,24 @@ To preview a HUD texture from an already configured import folder, call `bluepri
 
 Texture imports and `blueprint_asset_inspect` report `package`, `revision`, `resolution` as [width, height], `srgb`, `compression`, `flip_green`, `has_alpha`, `virtual_texture_streaming`, `texture_group` and `mipmaps`. The `mipmaps` flag reports the generation setting, resolving inherited settings through the active device profile.
 
+#### Fonts
+
+`blueprint_import_font` imports a `.ttf` or `.otf` as a Font Face. `hinting` and `loading_policy` are optional. A replacement keeps the asset, its settings and all references, so widgets show the new letters. Inspection reports the family, style and `data_sha1` of the stored font.
+
+```json
+{"action":"import_font","source":"F:/pp-design-agentic/Fonts/Cinzel-Bold.ttf","asset":"/Game/UI/Fonts/Cinzel-Bold",
+ "source_sha256":"<64 digits>","replace":true,"expected_revision":"<revision>","dry_run":true}
+```
+
+Combine faces in a composite Font with `asset_create` or `asset_apply`. Use `"family":"fallback"` for the fallback typeface.
+
+```json
+{"action":"asset_create","asset":"/Game/UI/Fonts/Cinzel","class":"/Script/Engine.Font","operations":[
+  {"op":"set_typeface","typeface":"Bold","face":"/Game/UI/Fonts/Cinzel-Bold"},
+  {"op":"set_typeface","typeface":"ExtraBold","face":"/Game/UI/Fonts/Cinzel-ExtraBold"}]}
+{"op":"remove_typeface","typeface":"ExtraBold"}
+```
+
 #### Replacements and recovery
 
 A new asset has a null preview revision. Existing assets require `replace:true` and the current `expected_revision` from inspection, including during preview. When importing several meshes use `expected_revisions` keyed by full package path for all existing outputs. A replacement keeps the same package and object path. Check `backups` for the original files.

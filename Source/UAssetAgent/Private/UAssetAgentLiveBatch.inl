@@ -177,6 +177,9 @@ static void PublishLiveBatch(const FJson& Request, const FJson& Response)
         const bool Ok = UPackageTools::ReloadPackages(Reload, Error, EReloadPackagesInteractionMode::AssumeNegative);
         Require(Ok && Error.IsEmpty(), TEXT("Saved. Editor reload incomplete, do not repeat. ") + Error.ToString());
         Response->SetBoolField(TEXT("editor_reloaded"), true);
+        // Slate caches letters by font. Reloading an asset does not clear them.
+        for (TObjectIterator<UFont> It; It; ++It) { It->CompositeFont.MakeDirty(); }
+        if (FSlateApplication::IsInitialized()) { FSlateApplication::Get().GetRenderer()->FlushFontCache(TEXT("UAssetAgent publication")); }
     }
     if (Reopen)
     {

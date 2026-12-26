@@ -34,6 +34,12 @@ static UObject* CreateReflectedAsset(const FString& Package, const FJson& Reques
         return Montage;
     }
     Require(!Request->HasField(TEXT("montage")), TEXT("montage options require the AnimMontage class"));
+    if (Class == UFont::StaticClass())
+    {
+        UFont* Font = NewObject<UFont>(Outer, Class, Name, Flags);
+        Font->FontCacheType = EFontCacheType::Runtime;
+        return Font;
+    }
     if (Class->IsChildOf(UDataAsset::StaticClass()))
     { return NewObject<UDataAsset>(Outer, Class, Name, Flags); }
     IAssetTools& Tools = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get();
@@ -121,6 +127,8 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
         if (UStaticMesh* Mesh = Cast<UStaticMesh>(Asset)) { DescribeStaticMesh(Mesh, Response); }
         if (USkeletalMesh* Mesh = Cast<USkeletalMesh>(Asset)) { DescribeSkeletalMesh(Mesh, Response); }
         if (UTexture2D* Texture = Cast<UTexture2D>(Asset)) { DescribeTexture(Texture, Response); }
+        if (UFontFace* Face = Cast<UFontFace>(Asset)) { DescribeFontFace(Face, Response); }
+        if (UFont* Font = Cast<UFont>(Asset)) { DescribeFont(Font, Response); }
         if (USkeleton* Skeleton = Cast<USkeleton>(Asset)) { DescribeSlotGroups(Skeleton, Response); }
         if (UAnimSequence* Sequence = Cast<UAnimSequence>(Asset)) { DescribeSequence(Sequence, Response); }
         if (UBlendSpace* Space = Cast<UBlendSpace>(Asset)) { DescribeBlendSpace(Space, Request, Response); }
@@ -240,7 +248,7 @@ static void ReflectedAssetAction(const FString& Action, const FJson& Request, co
             EditedOwnedObjects = true;
         }
         else if (Kind == TEXT("set_blend_space")) { SetBlendSpace(Cast<UBlendSpace>(Asset), Op); }
-        else if (!EditSlotGroups(Asset, Op) && !EditAnimation(Asset, Op, Response)) { EditAssetProperty(Asset, Op); }
+        else if (!EditFont(Asset, Op) && !EditSlotGroups(Asset, Op) && !EditAnimation(Asset, Op, Response)) { EditAssetProperty(Asset, Op); }
     }
     Response->RemoveField(TEXT("operation_index"));
     if (EditedOwnedObjects) { ValidateOwnedObjectEdits(Asset, Response); }

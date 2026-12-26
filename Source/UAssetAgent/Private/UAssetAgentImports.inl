@@ -801,6 +801,9 @@ static void ImportAction(const FString& Action, const FJson& Request, const FJso
     if (!Dry) { PublishImports(Outputs, Scratch / TEXT("packages"), Response); }
 }
 #else
+static void ReadImportSource(const FString&, const FJson&, const FJson&, TArray<uint8>&)
+{ throw FFailure{TEXT("File imports require Win64")}; }
+
 static void ImportAction(const FString&, const FJson&, const FJson&)
 {
     throw FFailure{TEXT("File imports require Win64")};

@@ -183,5 +183,6 @@ static void SetNestedDefault(UObject* Object, const FString& Path, const FString
     Require(Valid, TEXT("Invalid property text: ") + Path);
     FPropertyChangedEvent Changed(Property, EPropertyChangeType::ValueSet);
     Changed.SetActiveMemberProperty(Top);
-    Object->PostEditChangeProperty(Changed);
+    // A font face refreshes Slate here, which commandlets do not start.
+    if (!Object->IsA<UFontFace>() || FSlateApplication::IsInitialized()) { Object->PostEditChangeProperty(Changed); }
 }

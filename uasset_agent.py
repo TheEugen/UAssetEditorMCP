@@ -29,7 +29,7 @@ MOTION_WRITE = {"animation_ik_create", "animation_ik_apply", "animation_derive_s
                 "sequence_create", "sequence_apply"}
 LEVEL_READ = {"level_inspect", "level_ground"}
 MAP_WRITE = {"level_apply"}
-LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
+LIVE_BATCH = MOTION_WRITE | MAP_WRITE | {"import_font", "asset_apply", "asset_create", "material_apply", "material_create", "delete_asset",
                              "duplicate_asset", "move_asset", "replace_references", "fixup_redirectors",
                              "import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
 DISK_QUERIES = frozenset(MOTION_READ | LEVEL_READ | {"table_inspect", "trace_experience", "search_assets", "list", "inspect", "components", "functions", "redirectors", "references",
@@ -56,9 +56,11 @@ def is_project_package_path(path, *, allow_root=False):
             and not any(c in "\\:*?\"<>|' ,.&!~@#" or ord(c) < 32 for c in path))
 
 
-IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture"}
+IMPORT_ACTIONS = {"import_static_mesh", "import_skeletal_mesh", "import_animation", "import_texture", "import_font"}
 MESH_FLAGS = ("convert_scene", "force_front_x", "auto_collision", "nanite", "lightmap_uvs")
 NORMAL_METHODS = ("import", "compute", "import_tangents")
+FONT_HINTING = ("Default", "Auto", "AutoLight", "Monochrome", "None")
+FONT_LOADING = ("LazyLoad", "Stream", "Inline")
 TEXTURE_KINDS = ("color", "normal", "masks", "ui")
 
 
@@ -67,9 +69,10 @@ def validate_import(request):
     animation = request["action"] == "import_animation"
     mesh = skeletal or animation or request["action"] == "import_static_mesh"
     source = request.get("source")
-    suffix = ".fbx" if mesh else ".png"
+    font = request["action"] == "import_font"
+    suffix = (".ttf", ".otf") if font else ".fbx" if mesh else ".png"
     if not isinstance(source, str) or not source.lower().endswith(suffix) or "\0" in source:
-        raise AgentError("Invalid source or wrong file extension. Expected " + suffix)
+        raise AgentError("Invalid source or wrong file extension. Expected " + (" or ".join(suffix) if font else suffix))
     if "source_sha256" in request:
         digest = request["source_sha256"]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
@@ -82,6 +85,14 @@ def validate_import(request):
     single, multiple = "expected_revision" in request, "expected_revisions" in request
     if (single and multiple) or request.get("replace", False) != (single or multiple):
         raise AgentError("Replacement requires replace:true and exactly one revision or revision map")
+    if font:
+        if not is_project_package_path(request.get("asset")):
+            raise AgentError("Font import requires a project destination asset")
+        if multiple or {"kind", "flip_green", "mipmaps", "options", "materials", "combine_meshes"} & request.keys():
+            raise AgentError("Font import accepts one face, hinting and loading_policy")
+        if request.get("hinting", "Default") not in FONT_HINTING or request.get("loading_policy", "LazyLoad") not in FONT_LOADING:
+            raise AgentError("Invalid hinting or loading_policy")
+        return
     if animation:
         if type(request.get("sample_rate", 0)) is not int or not 0 <= request.get("sample_rate", 0) <= 240:
             raise AgentError("Use sample_rate 0 (automatic) or 1 to 240 fps")
@@ -924,6 +935,9 @@ def tool_definitions():
           "flip_green": {"type": "boolean", "default": False},
           "mipmaps": {"type": "boolean", "description": "UI only. Enable mipmaps for downscaled images. Defaults to false."}},
          ["source", "asset", "kind"]),
+        ("blueprint_import_font", "Import a TTF or OTF as a Font Face. Replacing keeps the asset, its references and its settings. Defaults to a dry run. Edit composite Fonts with blueprint_asset_create and blueprint_asset_apply.",
+         {**import_fields, "asset": asset, "hinting": {"type": "string", "enum": list(FONT_HINTING)},
+          "loading_policy": {"type": "string", "enum": list(FONT_LOADING)}}, ["source", "asset"]),
         ("blueprint_table_inspect", "Inspect DataTable row schema and names, or read one named row. Use add_table_row or patch_table_row in blueprint_asset_apply.",
          {"asset": asset, "row": {"type": "string"}, "offset": {"type": "integer", "minimum": 0},
           "limit": {"type": "integer", "minimum": 1, "maximum": 1000}}, ["asset"]),

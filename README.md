@@ -236,6 +236,7 @@ alongside the plugin; the Python server reads its bundled protocol document.
 
 The server exposes `blueprint_protocol`, `blueprint_list`, `blueprint_compile`,
 `blueprint_import_static_mesh`, `blueprint_import_skeletal_mesh`, `blueprint_import_texture`,
+`blueprint_import_font`,
 `blueprint_inspect`, `blueprint_components`, `blueprint_redirectors`,
 `blueprint_functions`, `blueprint_create`, `blueprint_apply`, `blueprint_delete_asset`,
 `blueprint_fixup_redirectors`, `blueprint_material_create`, `blueprint_material_inspect`, `blueprint_material_apply`,
