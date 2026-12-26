@@ -212,6 +212,9 @@ static void ValidateMaterialShaders(UMaterial* Material, UMaterialInstance* Inst
 }
 
 static void DescribeMaterialGraph(UMaterial* Material, const FJson& Response);
+static void EditMaterialGraph(UMaterial* Material, const FJson& Request, const FJson& Response,
+    const FString& Package, const FString& Filename, const FString& Before);
+
 static void MaterialInstanceAction(const FJson& Request, const FJson& Response, bool Apply)
 {
     const FString Package = PackagePath(Request);
@@ -220,8 +223,14 @@ static void MaterialInstanceAction(const FJson& Request, const FJson& Response, 
     UObject* Asset = LoadExactAsset(Package);
     Response->SetStringField(TEXT("revision"), Before);
     if (!Apply && Asset->IsA<UMaterial>()) { DescribeMaterialGraph(CastChecked<UMaterial>(Asset), Response); return; }
+    if (UMaterial* Master = Cast<UMaterial>(Asset))
+    {
+        Require(String(Request, TEXT("expected_revision")) == Before, TEXT("Revision conflict"));
+        EditMaterialGraph(Master, Request, Response, Package, Filename, Before);
+        return;
+    }
     auto* Instance = Cast<UMaterialInstanceConstant>(Asset);
-    Require(Instance != nullptr, TEXT("Expected a saved Material Instance Constant"));
+    Require(Instance != nullptr, TEXT("Expected a saved master material or Material Instance Constant"));
     if (!Apply) { DescribeMaterialInstance(Instance, Response); return; }
     Require(String(Request, TEXT("expected_revision")) == Before, TEXT("Revision conflict"));
     const bool DryRun = Boolean(Request, TEXT("dry_run"), true);

@@ -937,7 +937,7 @@ def tool_definitions():
           "outputs": {"type": "object", "minProperties": 1, "additionalProperties": False,
                       "properties": {k: {"type": ["string", "object"]} for k in MATERIAL_OUTPUTS}}}, ["asset", "nodes", "outputs"]),
         ("blueprint_material_inspect", "Inspect a master material graph with all node values, settings and output connections, or a Material Instance Constant and its parameters.", {"asset": asset}, ["asset"]),
-        ("blueprint_material_apply", "Apply Material Instance Constant parameter overrides or change its parent. Defaults to a dry run. Read blueprint_protocol for operations.", {
+        ("blueprint_material_apply", "Edit a master material graph and its settings, or a Material Instance Constant. Master edits compile before saving. Defaults to a dry run. Read blueprint_protocol for operations.", {
             "asset": asset, "expected_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
             "operations": {"type": "array", "items": {"type": "object"}, "maxItems": 1000},
             "dry_run": {"type": "boolean", "default": True}}, ["asset", "expected_revision", "operations"]),

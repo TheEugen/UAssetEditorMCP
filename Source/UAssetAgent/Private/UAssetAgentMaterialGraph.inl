@@ -838,3 +838,33 @@ static void CreateMaterialGraph(const FJson& Request, const FJson& Response)
     DescribeMaterialGraph(Material, Response);
     if (!Dry) { SaveStandaloneAsset(Material, Package, Filename, FString(), Response); }
 }
+
+static void EditMaterialGraph(UMaterial* Material, const FJson& Request, const FJson& Response,
+    const FString& Package, const FString& Filename, const FString& Before)
+{
+    const bool Dry = Boolean(Request, TEXT("dry_run"), true);
+    Response->SetBoolField(TEXT("dry_run"), Dry);
+    const auto Operations = Array(Request, TEXT("operations"), true);
+    Require(!Operations.IsEmpty() && Operations.Num() <= 1000, TEXT("Supply 1 to 1000 material operations"));
+    Material->Modify();
+    Material->PreEditChange(nullptr);
+    FMaterialGraph Graph(Material);
+    TArray<TSharedPtr<FJsonValue>> Results;
+    for (int32 I = 0; I < Operations.Num(); ++I)
+    {
+        Response->SetNumberField(TEXT("operation_index"), I);
+        const FJson Op = AsObject(Operations[I]);
+        FJson Result = MakeShared<FJsonObject>();
+        Result->SetStringField(TEXT("op"), String(Op, TEXT("op")));
+        Graph.Apply(Op, Result);
+        Results.Add(JsonValue(Result));
+    }
+    Response->RemoveField(TEXT("operation_index"));
+    Response->SetArrayField(TEXT("operations"), Results);
+    Graph.CheckCycles();
+    Material->BuildEditorParameterList();
+    Material->PostEditChange();
+    ValidateMaterialShaders(Material, nullptr, Response);
+    DescribeMaterialGraph(Material, Response);
+    if (!Dry) { SaveStandaloneAsset(Material, Package, Filename, Before, Response); }
+}

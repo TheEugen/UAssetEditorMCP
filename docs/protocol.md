@@ -1266,7 +1266,7 @@ and repeat the same batch to save.
 
 ## Master materials (protocol 40)
 
-Use `blueprint_material_create` for a new material. Preview first. It compiles the default SM5 permutation and reports `shader_errors`, `pixel_instructions`, `vertex_instructions` and `samplers`. A material that fails to compile is never saved.
+Use `blueprint_material_create` for a new material and `blueprint_material_apply` to edit a saved one. Preview first. Both compile the default SM5 permutation and report `shader_errors`, `pixel_instructions`, `vertex_instructions` and `samplers`. A material that fails to compile is never saved.
 
 ```json
 {
@@ -1314,7 +1314,36 @@ Every node also accepts `properties`, a map of property names to Unreal text, an
 
 Material settings are `domain` (`surface`, `ui`, `post_process`, `deferred_decal`, `light_function`, `volume`), `blend_mode`, `translucency_lighting`, `two_sided`, `skeletal_mesh` and `use_material_attributes`. For a UI material set `domain:"ui"` and `skeletal_mesh:false`. A translucent surface accepts normal, roughness and the other lit outputs with `translucency_lighting:"surface_per_pixel_lighting"`. An output that the domain and blend mode ignore is rejected.
 
-`blueprint_material_inspect` returns the revision, settings and usage flags, plus every node with its class, position, inputs, values, sampler type and source, Custom code and remaining `properties`.
+### Editing a master material
+
+Call `blueprint_material_inspect` first. It returns the revision, settings and usage flags, plus every node with its class, position, inputs, values, sampler type and source, Custom code and remaining `properties`. Use the returned object names as node ids.
+
+```json
+{
+  "action":"material_apply",
+  "asset":"/Game/Maps/M_Island",
+  "expected_revision":"<revision>",
+  "dry_run":true,
+  "operations":[
+    {"op":"add_node","id":"Mask","type":"texture_sample","texture":"/Game/Maps/T_TrailMask"},
+    {"op":"add_node","id":"Trail","type":"constant","value":[0.3,0.2,0.1]},
+    {"op":"add_node","id":"Blend","type":"lerp","a":"MaterialExpressionMultiply_4","b":"Trail","alpha":"Mask.r"},
+    {"op":"connect_output","output":"base_color","from":"Blend"}
+  ]
+}
+```
+
+| Operation | Fields |
+|---|---|
+| `add_node` | The node fields above |
+| `set_node` | `node` and the fields to change |
+| `connect`, `disconnect` | `node`, `input`, and `from` for `connect` |
+| `connect_output`, `disconnect_output` | `output`, and `from` for `connect_output` |
+| `delete_node` | `node`. Its connections are removed. |
+| `clear_graph` | None. Removes every node before a rebuild. |
+| `set_material` | Any of the material settings above |
+
+Operations run in order. A cycle, unknown field, unknown pin or shader error stops the whole request.
 
 ## Material instances (protocol 3)
 
