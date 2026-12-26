@@ -1428,6 +1428,19 @@ attempts disk rollback from the backups on write failure and reports any
 unrestored packages in `rollback_failures`. External actor files must be
 in the map's external actor directory.
 
+### Volumes
+
+Volumes such as `/Script/NavigationSystem.NavMeshBoundsVolume`, `/Script/Engine.TriggerVolume`, `/Script/Engine.BlockingVolume` and `/Script/Engine.PostProcessVolume` need a brush to have any effect. Add `shape` to `spawn_actor`, or use `set_volume_shape` on a placed volume. Sizes are in centimeters. The shape operation sets the actor scale to 1.
+
+```json
+{"op":"spawn_actor","class":"/Script/NavigationSystem.NavMeshBoundsVolume","name":"NavIsland01",
+ "transform":{"location":[0,0,3000]},"shape":{"type":"box","size":[20000,15000,6000]}}
+{"op":"set_volume_shape","actor":"NavIsland02","shape":{"type":"sphere","radius":5000}}
+{"op":"set_volume_shape","actor":"Trigger_Dock","shape":{"type":"cylinder","radius":300,"height":500}}
+```
+
+`blueprint_level_inspect` returns `has_shape` and the real `bounds` of each volume. A volume without a shape has a `warning`.
+
 ## Asset references (protocol 5)
 
 `blueprint_references` returns the sorted package paths in `references`.

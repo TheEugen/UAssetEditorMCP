@@ -39,7 +39,7 @@ static UEdGraphPin* FindCallPin(const UK2Node_CallFunction* Call, const FString&
     for (UEdGraphPin* Pin : Call->Pins)
     {
         if (!Pin || Pin->bOrphanedPin || (Direction != EGPD_MAX && Pin->Direction != Direction) ||
-            (ById ? Pin->PinId != Id : Pin->PinName != FName(*Key))) { continue; }
+            (Pin->PinName != FName(*Key) && !(ById && Pin->PinId == Id))) { continue; } // A 22-letter name also parses as a GUID.
         Require(!Found, TEXT("Ambiguous call pin. Use the old pin GUID in pin_map: ") + Key);
         Found = Pin;
     }

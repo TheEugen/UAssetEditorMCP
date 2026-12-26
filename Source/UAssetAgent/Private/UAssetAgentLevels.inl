@@ -72,6 +72,8 @@ static FJson DescribeLevelTransform(const AActor* Actor)
     return Transform;
 }
 
+#include "UAssetAgentVolumes.inl"
+
 static FJson DescribeLevelActor(AActor* Actor)
 {
     FJson Item = MakeShared<FJsonObject>();
@@ -81,6 +83,7 @@ static FJson DescribeLevelActor(AActor* Actor)
     Item->SetStringField(TEXT("class"), Actor->GetClass()->GetPathName());
     Item->SetStringField(TEXT("package"), Actor->GetPackage()->GetName());
     Item->SetObjectField(TEXT("transform"), DescribeLevelTransform(Actor));
+    DescribeVolume(Actor, Item);
     TArray<FString> Tags;
     for (FName Tag : Actor->Tags) { Tags.Add(Tag.ToString()); }
     Item->SetArrayField(TEXT("tags"), LevelStrings(Tags));
@@ -124,26 +127,76 @@ static FJson DescribeLevelActor(AActor* Actor)
     return Item;
 }
 
-static AActor* SelectLevelActor(const TArray<AActor*>& Actors, const FString& Selector)
+// Large batches select thousands of actors, so look them up by name, label and GUID.
+class FLevelActorIndex
 {
-    FGuid ActorGuid;
-    const bool ByGuid = FGuid::Parse(Selector, ActorGuid);
-    AActor* Found = nullptr;
-    for (AActor* Actor : Actors)
-    {
-        if (!IsValid(Actor)) { continue; }
-        if (ByGuid ? Actor->GetActorGuid() == ActorGuid :
-            Actor->GetName() == Selector || Actor->GetActorLabel() == Selector)
-        {
-            Require(Found == nullptr, TEXT("Actor selector is ambiguous; use its GUID: ") + Selector);
-            Found = Actor;
-        }
-    }
-    Require(Found != nullptr, TEXT("Actor not found: ") + Selector);
-    return Found;
-}
+    TMap<FString, TArray<AActor*>> Entries;
+    TMap<AActor*, TArray<FString>> Keys;
 
-static void MoveLevelActor(AActor* Actor, const TArray<AActor*>& Actors, const FJson& Op, const FJson& Result,
+public:
+    void Add(AActor* Actor)
+    {
+        TArray<FString>& Own = Keys.Add(Actor);
+        Own.Add(Actor->GetName());
+        Own.AddUnique(Actor->GetActorLabel());
+        Own.Add(Actor->GetActorGuid().ToString(EGuidFormats::Digits));
+        for (const FString& Key : Own) { Entries.FindOrAdd(Key).AddUnique(Actor); }
+    }
+
+    void Remove(AActor* Actor)
+    {
+        TArray<FString> Own;
+        Keys.RemoveAndCopyValue(Actor, Own);
+        for (const FString& Key : Own) { Entries.FindChecked(Key).Remove(Actor); }
+    }
+
+    AActor* Select(const FString& Selector) const
+    {
+        // Look up names first. A 22-letter name such as GD_Landmark_PirateKing also parses as a short GUID.
+        const TArray<AActor*>* Actors = Entries.Find(Selector);
+        FGuid ActorGuid;
+        if (!Actors && FGuid::Parse(Selector, ActorGuid)) { Actors = Entries.Find(ActorGuid.ToString(EGuidFormats::Digits)); }
+        AActor* Found = nullptr;
+        if (Actors)
+        {
+            for (AActor* Actor : *Actors)
+            {
+                if (!IsValid(Actor)) { continue; }
+                Require(Found == nullptr, TEXT("Actor selector is ambiguous; use its GUID: ") + Selector);
+                Found = Actor;
+            }
+        }
+        Require(Found != nullptr, TEXT("Actor not found: ") + Selector);
+        return Found;
+    }
+};
+
+struct FLevelScope
+{
+    FScopedEditorWorld Scope;
+    UWorld* World = nullptr;
+    ULevel* Level = nullptr;
+    UWorldPartition* Partition = nullptr;
+    FWorldPartitionHelpers::FForEachActorWithLoadingResult LoadedActors;
+
+    FLevelScope(const FString& Package, const UWorld::InitializationValues& Init) : Scope{FStringView(Package), Init}
+    {
+        World = Scope.GetWorld();
+        Require(World && World->PersistentLevel, TEXT("Could not open level: ") + Package);
+        Level = World->PersistentLevel;
+        Partition = World->GetWorldPartition();
+        if (!Partition) { return; }
+        FWorldPartitionHelpers::FForEachActorWithLoadingParams Params;
+        Params.bKeepReferences = true;
+        FWorldPartitionHelpers::ForEachActorWithLoading(Partition, [](const FWorldPartitionActorDescInstance* Desc)
+        {
+            Require(IsValid(Desc->GetActor()), TEXT("Could not load external actor: ") + Desc->GetActorPackage().ToString());
+            return true;
+        }, Params, LoadedActors);
+    }
+};
+
+static void MoveLevelActor(AActor* Actor, const FLevelActorIndex& Index, const FJson& Op, const FJson& Result,
     TMap<UPackage*, UObject*>& Changes)
 {
     Require(Op->HasField(TEXT("location")) || Op->HasField(TEXT("rotation")) || Op->HasField(TEXT("scale")),
@@ -164,7 +217,7 @@ static void MoveLevelActor(AActor* Actor, const TArray<AActor*>& Actors, const F
     {
         FString Selector;
         Require(Value->TryGetString(Selector) && !Selector.IsEmpty(), TEXT("rerun_construction requires actor selectors"));
-        AActor* Dependency = SelectLevelActor(Actors, Selector);
+        AActor* Dependency = Index.Select(Selector);
         if (Dependency != Actor) { Dependencies.AddUnique(Dependency); }
     }
     Actor->Modify();
@@ -229,10 +282,15 @@ static void CopyLevelActorOverrides(AActor* Old, AActor* New, const FJson& Resul
     Result->SetArrayField(TEXT("skipped_properties"), LevelStrings(Skipped));
 }
 
-static void ReplaceLevelActorReferences(ULevel* Level, const TArray<AActor*>& Actors, AActor* Old,
-    AActor* New, TMap<UPackage*, UObject*>& Changes)
+static void ReplaceLevelActorReferences(ULevel* Level, const TArray<AActor*>& Actors,
+    const TMap<AActor*, AActor*>& Replacements, TMap<UPackage*, UObject*>& Changes)
 {
-    const TMap<AActor*, AActor*> Replacements{{Old, New}};
+    const auto IsReplaced = [&](UObject* Object)
+    {
+        AActor* Actor = Cast<AActor>(Object);
+        if (!Actor) { Actor = Object->GetTypedOuter<AActor>(); }
+        return Actor && Replacements.Contains(Actor);
+    };
     const auto ReplaceIn = [&](UObject* Root)
     {
         FArchiveReplaceObjectRef<AActor> Archive(Root, Replacements, EArchiveReplaceObjectFlags::IgnoreOuterRef |
@@ -240,13 +298,16 @@ static void ReplaceLevelActorReferences(ULevel* Level, const TArray<AActor*>& Ac
         for (const auto& Entry : Archive.GetReplacedReferences())
         {
             UObject* Object = Entry.Key;
-            if (Object == Old || Object->IsIn(Old) || Object->HasAnyFlags(RF_Transient)) { continue; }
+            if (IsReplaced(Object) || Object->HasAnyFlags(RF_Transient)) { continue; }
             for (const FProperty* Property : Entry.Value)
             {
                 if (const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property))
                 {
-                    Require(!New || New->IsA(ObjectProperty->PropertyClass),
-                        TEXT("Incompatible actor reference: ") + Object->GetPathName() + TEXT(".") + Property->GetName());
+                    for (const auto& Pair : Replacements)
+                    {
+                        Require(!Pair.Value || Pair.Value->IsA(ObjectProperty->PropertyClass),
+                            TEXT("Incompatible actor reference: ") + Object->GetPathName() + TEXT(".") + Property->GetName());
+                    }
                 }
             }
             AActor* Owner = Cast<AActor>(Object);
@@ -255,10 +316,10 @@ static void ReplaceLevelActorReferences(ULevel* Level, const TArray<AActor*>& Ac
         }
     };
     ReplaceIn(Level);
-    if (New) { ReplaceIn(New); }
+    for (const auto& Pair : Replacements) { if (Pair.Value) { ReplaceIn(Pair.Value); } }
     for (AActor* Actor : Actors)
     {
-        if (IsValid(Actor) && Actor != Old && Actor->GetExternalPackage()) { ReplaceIn(Actor); }
+        if (IsValid(Actor) && !Replacements.Contains(Actor) && Actor->GetExternalPackage()) { ReplaceIn(Actor); }
     }
 }
 
@@ -365,23 +426,10 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
     const UWorld::InitializationValues Init = UWorld::InitializationValues().RequiresHitProxies(false)
         .ShouldSimulatePhysics(false).EnableTraceCollision(false).CreateNavigation(false).CreateAISystem(false)
         .AllowAudioPlayback(false);
-    FScopedEditorWorld Scope{FStringView(Package), Init};
-    UWorld* World = Scope.GetWorld();
-    Require(World && World->PersistentLevel, TEXT("Could not open level: ") + Package);
-    ULevel* Level = World->PersistentLevel;
-    UWorldPartition* Partition = World->GetWorldPartition();
-    FWorldPartitionHelpers::FForEachActorWithLoadingResult LoadedActors;
-    if (Partition)
-    {
-        FWorldPartitionHelpers::FForEachActorWithLoadingParams Params;
-        Params.bKeepReferences = true;
-        FWorldPartitionHelpers::ForEachActorWithLoading(Partition, [](const FWorldPartitionActorDescInstance* Desc)
-        {
-            Require(IsValid(Desc->GetActor()), TEXT("Could not load external actor: ") + Desc->GetActorPackage().ToString());
-            return true;
-        }, Params, LoadedActors);
-    }
-    Response->SetBoolField(TEXT("world_partition"), Partition != nullptr);
+    FLevelScope Scope(Package, Init);
+    UWorld* World = Scope.World;
+    ULevel* Level = Scope.Level;
+    Response->SetBoolField(TEXT("world_partition"), Scope.Partition != nullptr);
     TArray<AActor*> Actors;
     for (AActor* Actor : Level->Actors)
     {
@@ -404,13 +452,17 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
     TMap<UPackage*, UObject*> Changes;
     TSet<UPackage*> Deletions;
     TArray<TSharedPtr<FJsonValue>> Results;
+    FLevelActorIndex Index;
+    for (AActor* Actor : Actors) { Index.Add(Actor); }
+    TMap<AActor*, AActor*> Deleted;
+    TArray<FString> Warnings;
     for (const auto& Value : Operations)
     {
         const FJson Op = AsObject(Value);
         const FString Kind = String(Op, TEXT("op"));
         FJson Result = MakeShared<FJsonObject>();
         Result->SetStringField(TEXT("op"), Kind);
-        AActor* Actor = Kind == TEXT("spawn_actor") ? nullptr : SelectLevelActor(Actors, String(Op, TEXT("actor")));
+        AActor* Actor = Kind == TEXT("spawn_actor") ? nullptr : Index.Select(String(Op, TEXT("actor")));
         if (Kind == TEXT("spawn_actor") || Kind == TEXT("replace_actor_class"))
         {
             UClass* Class = LevelActorClass(Op, Result);
@@ -430,6 +482,7 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
                 Spawn.bCreateActorPackage = false;
                 Require(!Spawn.OverridePackage || Class->GetDefaultObject<AActor>()->SupportsExternalPackaging(),
                     TEXT("Replacement class does not support external actor packaging"));
+                Index.Remove(Actor);
                 Actor->UnregisterAllComponents();
                 const FName RetiredName = MakeUniqueObjectName(Level, Actor->GetClass(), TEXT("UAssetAgentReplacedActor"));
                 Require(Actor->UObject::Rename(*RetiredName.ToString(), Level,
@@ -483,16 +536,22 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
                 }
                 Require(World->EditorDestroyActor(Actor, true), TEXT("Could not remove the old actor"));
                 Actors.Remove(Actor);
-                ReplaceLevelActorReferences(Level, Actors, Actor, New, Changes);
+                ReplaceLevelActorReferences(Level, Actors, {{Actor, New}}, Changes);
             }
             else if (Op->HasField(TEXT("label"))) { New->SetActorLabel(String(Op, TEXT("label"))); }
             Actor = New;
             Actor->SetActorTransform(Transform, false, nullptr, ETeleportType::TeleportPhysics);
+            if (Op->HasField(TEXT("shape")))
+            {
+                Require(Transform.GetScale3D().Equals(FVector::OneVector), TEXT("Use the shape size instead of scale"));
+                ShapeVolume(Actor, Object(Op, TEXT("shape")), Result);
+            }
             Actor->PostEditMove(true);
             Actors.Add(Actor);
+            Index.Add(Actor);
         }
         else if (Kind == TEXT("set_actor_transform"))
-        { MoveLevelActor(Actor, Actors, Op, Result, Changes); }
+        { MoveLevelActor(Actor, Index, Op, Result, Changes); }
         else if (Kind == TEXT("set_actor_property"))
         {
             const FString Name = String(Op, TEXT("property"));
@@ -500,8 +559,11 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
             Name.Split(TEXT("."), &Top, nullptr);
             Require(EditableInstanceProperty(FindFProperty<FProperty>(Actor->GetClass(), FName(*Top))),
                 TEXT("Editable instance property not found: ") + Name);
+            Index.Remove(Actor);
             SetNestedDefault(Actor, Name, ValueString(Op, TEXT("value")), true);
+            Index.Add(Actor);
         }
+        else if (Kind == TEXT("set_volume_shape")) { ShapeVolume(Actor, Object(Op, TEXT("shape")), Result); }
         else if (Kind == TEXT("set_tags"))
         {
             TArray<FName> Tags;
@@ -524,23 +586,35 @@ static void LevelAction(const FJson& Request, const FJson& Response, bool Apply)
             Actor->GetAttachedActors(Children);
             for (AActor* Child : Children) { Changes.FindOrAdd(Child->GetPackage(), Child); }
             UPackage* External = Actor->GetExternalPackage();
+            Index.Remove(Actor);
             Require(World->EditorDestroyActor(Actor, true), TEXT("Could not delete the actor"));
             Actors.Remove(Actor);
-            ReplaceLevelActorReferences(Level, Actors, Actor, nullptr, Changes);
-            if (ULevelScriptBlueprint* Script = Level->GetLevelScriptBlueprint(true))
-            {
-                Require(Compile(Script, Result), TEXT("Level script failed to compile after actor deletion"));
-                Changes.Add(World->GetPackage(), World);
-            }
+            Deleted.Add(Actor, nullptr);
             if (External) { Changes.Add(External, nullptr); Deletions.Add(External); }
             else { Changes.Add(World->GetPackage(), World); }
         }
-        if (Kind != TEXT("delete_actor")) { Changes.Add(Actor->GetPackage(), Actor); }
+        if (Kind != TEXT("delete_actor"))
+        {
+            Changes.Add(Actor->GetPackage(), Actor);
+            const AVolume* Volume = Cast<AVolume>(Actor);
+            if (Volume && !HasVolumeShape(Volume)) { Warnings.AddUnique(MissingShape(Volume)); }
+        }
         Result->SetStringField(TEXT("guid"), Guid(Actor->GetActorGuid()));
         Result->SetStringField(TEXT("name"), Actor->GetName());
         Results.Add(JsonValue(Result));
     }
+    // Clear references once for all deletions. Each pass visits every object in the level.
+    if (!Deleted.IsEmpty())
+    {
+        ReplaceLevelActorReferences(Level, Actors, Deleted, Changes);
+        if (ULevelScriptBlueprint* Script = Level->GetLevelScriptBlueprint(true))
+        {
+            Require(Compile(Script, Response), TEXT("Level script failed to compile after actor deletion"));
+            Changes.Add(World->GetPackage(), World);
+        }
+    }
     Response->SetArrayField(TEXT("operations"), Results);
+    Response->SetArrayField(TEXT("warnings"), LevelStrings(Warnings));
     FJson Plan = MakeShared<FJsonObject>();
     TArray<FString> Changed;
     for (const auto& Pair : Changes)

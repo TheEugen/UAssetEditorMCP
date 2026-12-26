@@ -108,6 +108,14 @@
 #include "Materials/MaterialExpressionNamedReroute.h"
 #include "MaterialDomain.h"
 #include "MaterialStatsCommon.h"
+#include "ActorFactories/ActorFactory.h"
+#include "AssetCompilingManager.h"
+#include "Builders/CubeBuilder.h"
+#include "Builders/CylinderBuilder.h"
+#include "Builders/TetrahedronBuilder.h"
+#include "Components/BrushComponent.h"
+#include "Engine/Polys.h"
+#include "GameFramework/Volume.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "MaterialShared.h"
 #include "Serialization/ArchiveReplaceObjectRef.h"
@@ -1006,7 +1014,7 @@ public:
         UEdGraphPin* Found = nullptr;
         for (UEdGraphPin* P : N->Pins)
         {
-            if (P && P->Direction == Direction && (ById ? P->PinId == Id : P->PinName == FName(*Name)))
+            if (P && P->Direction == Direction && (P->PinName == FName(*Name) || (ById && P->PinId == Id))) // A 22-letter name also parses as a GUID.
             {
                 Require(!Found, TEXT("Ambiguous pin name; use pin GUID"));
                 Found = P;
